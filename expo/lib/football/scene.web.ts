@@ -16,6 +16,7 @@ export type AimPreview = {
 
 export type MatchScene = {
   resize: (width: number, height: number) => void;
+  screenToWorld: (clientX: number, clientY: number) => { x: number; z: number } | null;
   render: (s: MatchState, preview: AimPreview | null, dt: number, elapsed: number) => void;
   dispose: () => void;
 };
@@ -636,6 +637,15 @@ export function createMatchScene(canvas: HTMLCanvasElement): MatchScene | null {
   targetRing.visible = false;
   add(targetRing);
 
+  const defenderRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.68, 0.92, 36),
+    new THREE.MeshBasicMaterial({ color: 0xff9d62, transparent: true, opacity: 0.95, side: THREE.DoubleSide }),
+  );
+  defenderRing.rotation.x = -Math.PI / 2;
+  defenderRing.position.y = 0.05;
+  defenderRing.visible = false;
+  add(defenderRing);
+
   // Aim trajectory dots
   const MAX_DOTS = 40;
   const dots = new THREE.InstancedMesh(
@@ -665,6 +675,19 @@ export function createMatchScene(canvas: HTMLCanvasElement): MatchScene | null {
     portrait = aspect < 1 ? clamp(1 + (1 - aspect) * 1.05, 1, 1.72) : 1;
     camera.aspect = aspect;
     camera.updateProjectionMatrix();
+  };
+
+  const raycaster = new THREE.Raycaster();
+  const pointer = new THREE.Vector2();
+  const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  const hit = new THREE.Vector3();
+  const screenToWorld = (clientX: number, clientY: number) => {
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    pointer.set(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+    camera.updateMatrixWorld();
+    raycaster.setFromCamera(pointer, camera);
+    return raycaster.ray.intersectPlane(ground, hit) ? { x: hit.x, z: hit.z } : null;
   };
 
   // -------------------------------------------------------------------------------------------
@@ -734,6 +757,30 @@ export function createMatchScene(canvas: HTMLCanvasElement): MatchScene | null {
       rig.armR.rotation.z = 0.5;
       rig.head.rotation.y = 0;
       rig.root.position.y = 0.02 + Math.sin(time * 5) * 0.012;
+    }
+
+    rig.root.rotation.x = 0;
+    if (p.actT > 0) {
+      const action = Math.sin(clamp(p.actT / 0.38, 0, 1) * Math.PI);
+      if (p.act === 1) {
+        rig.body.rotation.z = -0.16 * action;
+        rig.armL.rotation.z = -0.85 * action;
+        rig.armR.rotation.z = 0.72 * action;
+      } else if (p.act === 2) {
+        rig.body.rotation.z = -0.28 * action;
+        rig.legR.rotation.z = -0.95 * action;
+        rig.armL.rotation.z = -0.95 * action;
+        rig.armR.rotation.z = 0.95 * action;
+      } else if (p.act === 3) {
+        rig.body.rotation.z = 0.24 * action;
+        rig.armL.rotation.z = -1.05 * action;
+        rig.armR.rotation.z = 1.05 * action;
+        rig.legL.rotation.z = 0.45 * action;
+      } else if (p.act === 4) {
+        rig.body.rotation.z = -0.1 * action;
+        rig.armL.rotation.z = -0.38 * action;
+        rig.armR.rotation.z = 0.38 * action;
+      }
     }
 
     // keepers dive sideways with the pose the simulation computes
@@ -829,6 +876,8 @@ export function createMatchScene(canvas: HTMLCanvasElement): MatchScene | null {
 
     // Decide markers
     const taker = s.phase === "decide" && s.decide ? s.players[s.decide.taker] : null;
+    const carrier = s.ball.owner == null ? null : s.players[s.ball.owner];
+    const selectedDefender = s.phase === "play" && carrier?.team !== s.userTeam && s.selectedDefender != null ? s.players[s.selectedDefender] : null;
     if (taker) {
       takerRing.visible = true;
       takerRing.position.x = taker.x;
@@ -892,6 +941,16 @@ export function createMatchScene(canvas: HTMLCanvasElement): MatchScene | null {
       targetRing.visible = false;
     }
 
+    if (selectedDefender) {
+      defenderRing.visible = true;
+      defenderRing.position.x = selectedDefender.x;
+      defenderRing.position.z = selectedDefender.z;
+      const pulse = 1 + Math.sin(elapsed * 9) * 0.08;
+      defenderRing.scale.set(pulse, pulse, pulse);
+    } else {
+      defenderRing.visible = false;
+    }
+
     // Broadcast camera: high, angled, zoomed on the ball, leading the play
     let focusX: number;
     let focusZ: number;
@@ -952,5 +1011,5 @@ export function createMatchScene(canvas: HTMLCanvasElement): MatchScene | null {
 
   resize(canvas.clientWidth || 800, canvas.clientHeight || 450);
 
-  return { resize, render, dispose };
+  return { resize, screenToWorld, render, dispose };
 }

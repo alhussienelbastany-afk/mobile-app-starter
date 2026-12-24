@@ -1314,7 +1314,7 @@ function updateKeeper(s: MatchState, k: Player, dt: number): void {
   const weHave = owner != null && owner.team === k.team;
   let tx = gx + dir * 0.85;
   let tz = clamp(b.z * 0.32, -(PITCH.goalHalf - 0.25), PITCH.goalHalf - 0.25);
-  let maxSpeed = PLAY.gkSpeed;
+  let maxSpeed: number = PLAY.gkSpeed;
 
   if (k.diveT > 0) k.diveT -= dt;
   if (k.guessT > 0) k.guessT -= dt;
@@ -1333,7 +1333,7 @@ function updateKeeper(s: MatchState, k: Player, dt: number): void {
       const yc = Math.max(PITCH.ballR, b.y + b.vy * tCross - 0.5 * PLAY.gravity * tCross * tCross);
       const side = Math.sign(zc - k.z) || 1;
       const reach = 0.85 + Math.abs(k.dive) * 1.1;
-      if (Math.abs(zc - k.z) > reach && yc < PITCH.gkCatchH && Math.abs(zc) < PITCH.goalHalf + 1.6) {
+      if (Math.abs(zc - k.z) > reach && yc < PLAY.gkCatchH && Math.abs(zc) < PITCH.goalHalf + 1.6) {
         k.diveT = 0.7;
         k.dive += (side - k.dive) * Math.min(1, dt * 12);
         tz = zc + side * 0.55;
@@ -2004,25 +2004,26 @@ export function advance(s: MatchState, dtRaw: number): void {
 
   // AI / auto pressing tackles: defend the carrier with real resistance.
   if (oppHasBall && owner) {
+    const carrier = owner;
     for (const team of [0, 1] as const) {
-      if (team === owner.team) continue;
+      if (team === carrier.team) continue;
       const pid = ctx.presser[team];
       if (pid < 0) continue;
       const p = s.players[pid];
       if (p.stun > 0 || p.tackleT > 0) continue;
-      const d = hypot(owner.x - p.x, owner.z - p.z);
+      const d = hypot(carrier.x - p.x, carrier.z - p.z);
       if (d > PLAY.tackleR) continue;
       // The user's selected defender gets a short timing-driven, higher-quality attempt.
       const isUserPick = s.userTackle != null && s.userTackle.pid === pid;
       const cool = p.tackleT > 0;
       if (cool) continue;
       if (team === s.userTeam && isUserPick) {
-        const attempted = tryTackle(s, pid, owner.id, true);
+        const attempted = tryTackle(s, pid, carrier.id, true);
         s.userTackle = null;
         owner = b.owner != null ? s.players[b.owner] : null;
         if (attempted) break;
       } else if (rnd(s) < dt * (team === s.userTeam ? 7 : 5.5)) {
-        tryTackle(s, pid, owner.id, false);
+        tryTackle(s, pid, carrier.id, false);
         owner = b.owner != null ? s.players[b.owner] : null;
         if (s.phase !== "play") break;
       }

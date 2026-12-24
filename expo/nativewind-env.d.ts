@@ -27,3 +27,7 @@ declare module "*.gif" {
   const source: import("react-native").ImageSourcePropType;
   export default source;
 }
+
+declare module "sf-symbols-typescript" {
+  export type SFSymbol = string;
+}

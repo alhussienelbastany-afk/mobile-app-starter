@@ -8,6 +8,7 @@ import { aimFromDrag } from "@/lib/football/aim";
 import {
   advance,
   applyUserAim,
+  applyUserTackle,
   autoAct,
   chooseAim,
   createMatch,
@@ -28,6 +29,7 @@ type Hud = {
   banner: string;
   eventText: string;
   deciding: boolean;
+  defending: boolean;
   penalty: boolean;
 };
 
@@ -42,6 +44,7 @@ const EMPTY_HUD: Hud = {
   banner: "",
   eventText: "",
   deciding: false,
+  defending: false,
   penalty: false,
 };
 
@@ -54,6 +57,7 @@ const sameHud = (a: Hud, b: Hud) =>
   a.banner === b.banner &&
   a.eventText === b.eventText &&
   a.deciding === b.deciding &&
+  a.defending === b.defending &&
   a.penalty === b.penalty;
 
 export function MatchView({ onExit, onNewMatch, seed }: { onExit: () => void; onNewMatch: () => void; seed: number }) {
@@ -87,11 +91,24 @@ export function MatchView({ onExit, onNewMatch, seed }: { onExit: () => void; on
     let lastHud = EMPTY_HUD;
     const fixed = 1 / 60;
 
-    type Drag = { id: number; x0: number; y0: number; dx: number; dy: number; moved: number };
+    type Drag = {
+      id: number;
+      x0: number;
+      y0: number;
+      dx: number;
+      dy: number;
+      moved: number;
+      mode: "aim" | "tackle";
+      defenderId: number | null;
+    };
     let drag: Drag | null = null;
     let dragRef: Drag | null = null;
 
     const userDeciding = () => s.phase === "decide" && !!s.decide && s.players[s.decide.taker].team === 0;
+    const userDefending = () => {
+      const owner = s.ball.owner == null ? null : s.players[s.ball.owner];
+      return s.phase === "play" && owner != null && owner.team !== s.userTeam;
+    };
 
     const readAim = (d: Drag) => {
       if (!s.decide) return null;
@@ -113,6 +130,7 @@ export function MatchView({ onExit, onNewMatch, seed }: { onExit: () => void; on
         banner,
         eventText: ev ? ev.text : "",
         deciding: userDeciding(),
+        defending: userDefending(),
         penalty: !!s.decide?.penalty,
       };
       if (!sameHud(next, lastHud)) {
@@ -122,8 +140,22 @@ export function MatchView({ onExit, onNewMatch, seed }: { onExit: () => void; on
     };
 
     const onDown = (e: PointerEvent) => {
-      if (!userDeciding()) return;
-      drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, dx: 0, dy: 0, moved: 0 };
+      const mode = userDeciding() ? "aim" : userDefending() ? "tackle" : null;
+      if (!mode) return;
+      let defenderId: number | null = null;
+      if (mode === "tackle") {
+        const start = scene.screenToWorld(e.clientX, e.clientY);
+        let bestDistance = Infinity;
+        for (const p of s.players) {
+          if (p.team !== s.userTeam || p.isKeeper) continue;
+          const distance = start ? Math.hypot(p.x - start.x, p.z - start.z) : 0;
+          if (distance < bestDistance) {
+            bestDistance = distance;
+            defenderId = p.id;
+          }
+        }
+      }
+      drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, dx: 0, dy: 0, moved: 0, mode, defenderId };
       dragRef = drag;
       setDragStat({ power: 0, shot: false, active: true });
       try {
@@ -139,12 +171,16 @@ export function MatchView({ onExit, onNewMatch, seed }: { onExit: () => void; on
       drag.dy = e.clientY - drag.y0;
       drag.moved = Math.max(drag.moved, Math.hypot(drag.dx, drag.dy));
       dragRef = drag;
-      const c = readAim(drag);
-      setDragStat({
-        power: c ? c.power : Math.min(1, Math.hypot(drag.dx, drag.dy * 1.75) / 150),
-        shot: c?.shot ?? false,
-        active: true,
-      });
+      if (drag.mode === "aim") {
+        const c = readAim(drag);
+        setDragStat({
+          power: c ? c.power : Math.min(1, Math.hypot(drag.dx, drag.dy * 1.75) / 150),
+          shot: c?.shot ?? false,
+          active: true,
+        });
+      } else {
+        setDragStat({ power: Math.min(1, drag.moved / 150), shot: false, active: true });
+      }
     };
 
     const finishDrag = (e: PointerEvent, cancelled: boolean) => {
@@ -158,12 +194,19 @@ export function MatchView({ onExit, onNewMatch, seed }: { onExit: () => void; on
       } catch {
         /* ignore */
       }
-      if (cancelled || !userDeciding()) return;
-      const c = d.moved > 12 ? readAim(d) : null;
-      if (c) {
-        applyUserAim(s, c.aim);
-      } else {
-        autoAct(s);
+      if (cancelled) return;
+      if (d.mode === "tackle") {
+        if (d.moved > 10 && d.defenderId != null && userDefending()) {
+          const start = scene.screenToWorld(d.x0, d.y0);
+          const end = scene.screenToWorld(e.clientX, e.clientY);
+          const dx = end && start ? end.x - start.x : d.dx;
+          const dz = end && start ? end.z - start.z : d.dy * 1.75;
+          applyUserTackle(s, d.defenderId, dx, dz);
+        }
+      } else if (userDeciding()) {
+        const c = d.moved > 12 ? readAim(d) : null;
+        if (c) applyUserAim(s, c.aim);
+        else autoAct(s);
       }
       last = performance.now();
       publishHud();
@@ -203,7 +246,7 @@ export function MatchView({ onExit, onNewMatch, seed }: { onExit: () => void; on
       if (acc > fixed) acc = 0;
 
       // A drag only belongs to a live user decision.
-      if (dragRef && !userDeciding()) {
+      if (dragRef && !userDeciding() && !userDefending()) {
         drag = null;
         dragRef = null;
         setDragStat(null);
@@ -230,7 +273,7 @@ export function MatchView({ onExit, onNewMatch, seed }: { onExit: () => void; on
           shot = a.targetId == null && !a.hold;
           power = a.power;
         }
-        preview = { points: previewKick(s, taker, aim), targetId, shot, power };
+        preview = { points: previewKick(s, aim).points, targetId, shot, power };
       }
 
       scene.render(s, preview, dt, elapsed);
@@ -333,7 +376,7 @@ export function MatchView({ onExit, onNewMatch, seed }: { onExit: () => void; on
         </Pressable>
 
         {/* Decide mode prompt + power meter */}
-        {hud.deciding && !over ? (
+        {(hud.deciding || hud.defending) && !over ? (
           <View pointerEvents="box-none" style={{ position: "absolute", bottom: 26, left: 0, right: 0, alignItems: "center" }}>
             <View
               style={{
@@ -346,12 +389,12 @@ export function MatchView({ onExit, onNewMatch, seed }: { onExit: () => void; on
                 borderColor: "rgba(255,227,58,0.5)",
               }}
             >
-              <Text style={{ color: "#ffe33a", fontWeight: "900", fontSize: 16 }}>
-                {hud.penalty ? "رلكة جزاء: اسحب في اتجاه الركن اللي عايزه" : "اسحب في اتجاه اللاعب أو المرمى"}
+              <Text style={{ color: hud.defending ? "#ff9d62" : "#ffe33a", fontWeight: "900", fontSize: 16 }}>
+                {hud.defending ? "اسحب من المدافع ناحية حامل الكورة للافتكاك" : hud.penalty ? "ركلة جزاء: اسحب في اتجاه الركن اللي عايزه" : "اسحب في اتجاه اللاعب أو المرمى"}
               </Text>
               <Text style={{ color: "rgba(255,255,255,0.86)", fontSize: 12, marginTop: 3 }}>
-                طول السحبة = قوة الباص، اضغط ضغطة خفيفة = باص ذكي
-                {dragStat && dragStat.active ? (dragStat.shot ? "  •  تسديدة 🎯" : "  •  تمرير") : ""}
+                {hud.defending ? "المسافة والتوقيت بيحددوا نجاح الافتكاك" : "طول السحبة = قوة الباص، اضغط ضغطة خفيفة = باص ذكي"}
+                {dragStat && dragStat.active && !hud.defending ? (dragStat.shot ? "  •  تسديدة" : "  •  تمرير") : ""}
               </Text>
               <View
                 style={{
@@ -368,7 +411,7 @@ export function MatchView({ onExit, onNewMatch, seed }: { onExit: () => void; on
                     width: `${Math.round(Math.max(0, Math.min(1, power)) * 100)}%`,
                     height: 8,
                     borderRadius: 999,
-                    backgroundColor: dragStat?.shot ? "#ff7a45" : "#35e0ff",
+                    backgroundColor: hud.defending ? "#ff9d62" : dragStat?.shot ? "#ff7a45" : "#35e0ff",
                   }}
                 />
               </View>
