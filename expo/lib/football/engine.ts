@@ -49,6 +49,7 @@ export type Player = {
   id: number;
   team: 0 | 1;
   role: Role;
+  isKeeper: boolean;
   num: number;
   /** Formation spot (team-local, attacking +u). */
   baseU: number;
@@ -259,6 +260,7 @@ export function createMatch(seed = 20261224): MatchState {
         id,
         team,
         role: f.role,
+        isKeeper: f.role === "GK",
         num: f.num,
         baseU: f.u,
         baseV: f.v,
