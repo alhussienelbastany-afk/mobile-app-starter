@@ -930,8 +930,11 @@ export function chooseAim(s: MatchState, pid: number, penalty = false): Aim {
   const gdx = gx - bx;
   const gdz = 0 - bz;
   const gd = hypot(gdx, gdz);
-  const inRange = gd < 28 && Math.abs(bz) < 22 && gdx * dir > 2;
-  const blocked = near.d < 1.3;
+  const onGoalSide = gdx * dir > 0.4;
+  const inRange = gd < 30 && Math.abs(bz) < 24 && onGoalSide;
+  // Inside the box the carrier shoots even under pressure instead of dribbling into a keeper forever.
+  const boxShot = inRange && gd < 11;
+  const blocked = near.d < 1.3 && !boxShot;
   const shotProb = gd < 15 ? 0.72 : 0.5;
   if (inRange && !blocked && rnd(s) < shotProb) {
     const side = oppKeeper.z > 0.15 ? -1 : oppKeeper.z < -0.15 ? 1 : rnd(s) < 0.5 ? -1 : 1;
@@ -976,6 +979,16 @@ export function chooseAim(s: MatchState, pid: number, penalty = false): Aim {
     const curve = autoCurve(s, bx, bz, lead.x, lead.z, q.id) + (rnd(s) - 0.5) * 0.2;
     const power = clamp(0.42 + best.d / 75 + rnd(s) * 0.12, 0.35, 0.8);
     return { dirX: dx / d, dirZ: dz / d, power, targetId: best.id, curve };
+  }
+
+  // Boxed in near goal with no pass on: forced shot at the best corner.
+  if (boxShot) {
+    const side = oppKeeper.z > 0.15 ? -1 : oppKeeper.z < -0.15 ? 1 : rnd(s) < 0.5 ? -1 : 1;
+    const tz = clampAbs(side * (PITCH.goalHalf - 0.62) + (rnd(s) - 0.5) * 0.8, PITCH.goalHalf - 0.35);
+    const dx = gx - bx;
+    const dz = tz - bz;
+    const d = hypot(dx, dz) || 1;
+    return { dirX: dx / d, dirZ: dz / d, power: clamp(0.8 + rnd(s) * 0.14, 0.8, 0.96), targetId: null, curve: (rnd(s) - 0.5) * 0.4 };
   }
 
   // Under heavy pressure deep in our half, clear it downfield.
@@ -1799,7 +1812,12 @@ function pressureFactor(s: MatchState, owner: Player): number {
 export function advance(s: MatchState, dtRaw: number): void {
   const dt = Math.min(0.05, Math.max(0.0001, dtRaw));
   const b = s.ball;
-  if (s.phase === "decide") return;
+  if (s.phase === "decide") {
+    // A decision held across the half-time or full-time boundary still ends the period.
+    if (s.half === 1 && s.clock >= TIMING.halfClock) enterHalftime(s);
+    else if (s.clock >= TIMING.halfClock * 2) enterFulltime(s);
+    return;
+  }
 
   // Clock only runs while the ball is in play / restarting.
   if (s.phase === "play" || s.phase === "kickoff" || s.phase === "setpiece" || s.phase === "penalty") {
