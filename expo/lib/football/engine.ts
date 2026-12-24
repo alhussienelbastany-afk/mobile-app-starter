@@ -510,6 +510,80 @@ function snapOnFrame(bx: number, bz: number, ux: number, uz: number, team: 0 | 1
   return { ux: dx / d, uz: dz / d };
 }
 
+type Kinematics = {
+  vx: number;
+  vy: number;
+  vz: number;
+  passTo: number;
+  lockT: number;
+};
+
+/**
+ * Launch velocity of a kick. Shared by the real kick and the on-screen aim preview so the drawn
+ * trajectory is the exact same physics the ball will follow.
+ */
+function kickKinematics(
+  team: 0 | 1,
+  bx: number,
+  bz: number,
+  aim: Aim,
+  target: { id: number; x: number; z: number; vx: number; vz: number } | null,
+): Kinematics {
+  const dir = attackDir(team);
+  const pen = aim.penalty === true;
+  const power = clamp(aim.power, 0, 1);
+
+  // A soft touch forward: the carrier runs onto it (used by the "skip" action to keep play flowing).
+  if (aim.hold) {
+    const len = hypot(aim.dirX, aim.dirZ) || 1;
+    return { vx: (aim.dirX / len) * 5.4, vy: 0, vz: (aim.dirZ / len) * 5.4, passTo: -1, lockT: 0.4 };
+  }
+
+  // Pass to a teammate: weighted for his run, lofted when hit hard.
+  if (target && !pen) {
+    const d0 = hypot(target.x - bx, target.z - bz);
+    const speed = clamp(9.5 + d0 * 0.42, 11, 26) * (0.88 + power * 0.2);
+    const T = d0 / speed;
+    const tx = clamp(target.x + target.vx * T * 0.9, -PITCH.halfL + 1.2, PITCH.halfL - 1.2);
+    const tz = clamp(target.z + target.vz * T * 0.9, -PITCH.halfW + 1.2, PITCH.halfW - 1.2);
+    const dx = tx - bx;
+    const dz = tz - bz;
+    const d = hypot(dx, dz) || 1;
+    let vy = 0;
+    if (power > 0.74) {
+      const tf = d / speed;
+      vy = clamp(0.5 * PLAY.gravity * tf, 1.6, 9.5);
+    }
+    return { vx: (dx / d) * speed, vy, vz: (dz / d) * speed, passTo: target.id, lockT: 0.24 };
+  }
+
+  // Kick at goal / into space.
+  const len = hypot(aim.dirX, aim.dirZ) || 1;
+  let ux = aim.dirX / len;
+  let uz = aim.dirZ / len;
+
+  if (pen) {
+    ({ ux, uz } = snapOnFrame(bx, bz, ux, uz, team, 0.45));
+    const speed = 22 + power * 9;
+    const T = PITCH.penSpot / speed;
+    const vy = (0.95 - PITCH.ballR + 0.5 * PLAY.gravity * T * T) / T;
+    return { vx: ux * speed, vy, vz: uz * speed, passTo: -1, lockT: 1.5 };
+  }
+
+  let speed = 12.5 + power * 21.5;
+  const aimedAtGoal = power > 0.5 && ux * dir > 0.35;
+  if (aimedAtGoal) ({ ux, uz } = snapOnFrame(bx, bz, ux, uz, team, 0.55));
+  let vy = 0;
+  if (power > 0.66 && ux * dir > 0.2 && hypot(attackGoalX(team) - bx, bz) < 42) {
+    // Driven shot: low arc toward the goal.
+    const gx = attackGoalX(team);
+    const T = clamp((gx - bx) / (ux * speed), 0.25, 1.6);
+    vy = clamp((0.95 - PITCH.ballR + 0.5 * PLAY.gravity * T * T) / T, 1.2, 8.5);
+    speed *= 1.08;
+  }
+  return { vx: ux * speed, vy, vz: uz * speed, passTo: -1, lockT: 0.26 };
+}
+
 export function kick(s: MatchState, pid: number, aim: Aim): void {
   const p = s.players[pid];
   const dir = attackDir(p.team);
@@ -534,82 +608,84 @@ export function kick(s: MatchState, pid: number, aim: Aim): void {
   b.vy = 0;
   b.passTo = -1;
   b.lockedTo = pid;
-  b.lockT = 0.26;
   b.lastTouch = pid;
   b.lastTeam = p.team;
   s.possTeam = p.team;
 
-  const power = clamp(aim.power, 0, 1);
-
-  // A soft touch forward: the carrier runs onto it (used by the "skip" action to keep play flowing).
-  if (aim.hold) {
-    const len = hypot(aim.dirX, aim.dirZ) || 1;
-    b.vx = (aim.dirX / len) * 5.4;
-    b.vz = (aim.dirZ / len) * 5.4;
-    b.lockT = 0.4;
-    b.passTo = pid;
-    return;
-  }
-
-  // Pass to a teammate.
-  if (aim.targetId != null && !pen) {
-    const q = s.players[aim.targetId];
-    const d0 = hypot(q.x - b.x, q.z - b.z);
-    const speed = clamp(9.5 + d0 * 0.42, 11, 26) * (0.88 + power * 0.2);
-    const T = d0 / speed;
-    const tx = clamp(q.x + q.vx * T * 0.9, -PITCH.halfL + 1.2, PITCH.halfL - 1.2);
-    const tz = clamp(q.z + q.vz * T * 0.9, -PITCH.halfW + 1.2, PITCH.halfW - 1.2);
-    const dx = tx - b.x;
-    const dz = tz - b.z;
-    const d = hypot(dx, dz) || 1;
-    b.vx = (dx / d) * speed;
-    b.vz = (dz / d) * speed;
-    // A hard pass is lofted so it clears the press.
-    if (power > 0.74) {
-      const tf = d / speed;
-      b.vy = clamp(0.5 * PLAY.gravity * tf, 1.6, 9.5);
-    }
-    b.passTo = q.id;
-    b.lockT = 0.24;
-    return;
-  }
-
-  // Kick at goal / into space.
-  let len = hypot(aim.dirX, aim.dirZ) || 1;
-  let ux = aim.dirX / len;
-  let uz = aim.dirZ / len;
+  const target = aim.targetId != null ? s.players[aim.targetId] : null;
+  const k = kickKinematics(p.team, b.x, b.z, aim, target);
+  b.vx = k.vx;
+  b.vy = k.vy;
+  b.vz = k.vz;
+  b.lockT = k.lockT;
+  b.passTo = aim.hold ? pid : k.passTo;
 
   if (pen) {
-    ({ ux, uz } = snapOnFrame(b.x, b.z, ux, uz, p.team, 0.45));
-    const speed = 22 + power * 9;
-    const T = PITCH.penSpot / speed;
-    b.vx = ux * speed;
-    b.vz = uz * speed;
-    b.vy = (0.95 - PITCH.ballR + 0.5 * PLAY.gravity * T * T) / T;
     // The keeper has to guess a side.
     const gk = keeperOf(s, (1 - p.team) as 0 | 1);
     gk.guessZ = (rnd(s) < 0.5 ? -1 : 1) * (1.0 + rnd(s) * 1.9);
     gk.guessT = 0.62;
     gk.thinkT = 0.6;
-    b.lockT = 1.5;
-    return;
-  }
-
-  let speed = 12.5 + power * 21.5;
-  const aimedAtGoal = power > 0.5 && ux * dir > 0.35;
-  if (aimedAtGoal) ({ ux, uz } = snapOnFrame(b.x, b.z, ux, uz, p.team, 0.55));
-  if (power > 0.66 && ux * dir > 0.2 && hypot(attackGoalX(p.team) - b.x, b.z) < 42) {
-    // Driven shot: low arc toward the goal.
-    const gx = attackGoalX(p.team);
-    const T = clamp((gx - b.x) / (ux * speed), 0.25, 1.6);
-    b.vy = clamp((0.95 - PITCH.ballR + 0.5 * PLAY.gravity * T * T) / T, 1.2, 8.5);
-    speed *= 1.08;
-  }
-  b.vx = ux * speed;
-  b.vz = uz * speed;
-  if (hypot(b.vx, b.vz) > 24) {
+  } else if (!aim.hold && aim.targetId == null && hypot(b.vx, b.vz) > 24) {
     s.shots[p.team === 0 ? 0 : 1] += 1;
   }
+}
+
+export type PathPoint = { x: number; y: number; z: number };
+
+/**
+ * Integrates the ball flight of a planned kick with the exact match physics: gravity, bounce,
+ * air drag and rolling friction. Stops at the intended receiver or when the ball settles.
+ */
+export function previewKick(s: MatchState, pid: number, aim: Aim, dt = 0.045, maxSteps = 34): PathPoint[] {
+  const p = s.players[pid];
+  const pen = aim.penalty === true;
+  const spot = penaltySpot(p.team);
+  const bx = pen ? spot.x : p.x + Math.cos(p.yaw) * 0.48;
+  const bz = pen ? spot.z : p.z + Math.sin(p.yaw) * 0.48;
+  const target = aim.targetId != null ? s.players[aim.targetId] : null;
+  const k = kickKinematics(p.team, bx, bz, aim, target);
+
+  const pts: PathPoint[] = [{ x: bx, y: PITCH.ballR, z: bz }];
+  let x = bx;
+  let y = PITCH.ballR;
+  let z = bz;
+  let vx = k.vx;
+  let vy = k.vy;
+  let vz = k.vz;
+  const stopGap = target ? 0.9 : 0;
+
+  for (let i = 0; i < maxSteps; i += 1) {
+    vy -= PLAY.gravity * dt;
+    x += vx * dt;
+    y += vy * dt;
+    z += vz * dt;
+    if (y <= PITCH.ballR) {
+      y = PITCH.ballR;
+      if (vy < -1.4) vy = -vy * 0.48;
+      else vy = 0;
+      const f = Math.exp(-1.05 * dt);
+      vx *= f;
+      vz *= f;
+    } else {
+      const f = Math.exp(-0.2 * dt);
+      vx *= f;
+      vz *= f;
+    }
+    if (Math.abs(x) > PITCH.halfL + 1.8 || Math.abs(z) > PITCH.halfW + 1.5) {
+      x = clamp(x, -PITCH.halfL - 1.8, PITCH.halfL + 1.8);
+      z = clamp(z, -PITCH.halfW - 1.5, PITCH.halfW + 1.5);
+      pts.push({ x, y, z });
+      break;
+    }
+    if (target && Math.abs(x - target.x) < stopGap && Math.abs(z - target.z) < stopGap) {
+      pts.push({ x: target.x, y: PITCH.ballR, z: target.z });
+      break;
+    }
+    if (hypot(vx, vz) < 0.8 && y <= PITCH.ballR) break;
+    pts.push({ x, y, z });
+  }
+  return pts;
 }
 
 export function applyUserAim(s: MatchState, aim: Aim): boolean {
