@@ -1,7 +1,7 @@
 // Full-screen match screen (web): canvas + simulation loop + drag-to-aim + HUD.
 // The 3D rendering lives in lib/football/scene.web.ts; the rules live in lib/football/engine.ts.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ComponentRef } from "react";
 import { Pressable, Text, View } from "react-native";
 
 import { aimFromDrag } from "@/lib/football/aim";
@@ -57,7 +57,7 @@ const sameHud = (a: Hud, b: Hud) =>
   a.penalty === b.penalty;
 
 export function MatchView({ onExit, onNewMatch, seed }: { onExit: () => void; onNewMatch: () => void; seed: number }) {
-  const hostRef = useRef<View | null>(null);
+  const hostRef = useRef<ComponentRef<typeof View> | null>(null);
   const [hud, setHud] = useState<Hud>(EMPTY_HUD);
   const [dragStat, setDragStat] = useState<DragStat>(null);
   const [webglFailed, setWebglFailed] = useState(false);

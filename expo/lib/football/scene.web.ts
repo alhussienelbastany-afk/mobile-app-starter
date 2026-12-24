@@ -143,6 +143,7 @@ export function createMatchScene(canvas: HTMLCanvasElement): MatchScene | null {
   flat(new THREE.PlaneGeometry(PITCH.halfL * 2 + 7, PITCH.halfW * 2 + 6), mat(0x2f7d3c, 0.95), 0, -0.02, 0);
 
   // White line markings (thin boxes / rings just above the grass)
+  const flags: { mesh: THREE.Mesh; phase: number }[] = [];
   const lineMat = new THREE.MeshBasicMaterial({ color: 0xf6fff7 });
   const line = (w: number, d: number, x: number, z: number) => {
     const m = new THREE.Mesh(new THREE.BoxGeometry(w, 0.03, d), lineMat);
@@ -674,7 +675,6 @@ export function createMatchScene(canvas: HTMLCanvasElement): MatchScene | null {
   let lastPhase = "";
   let lastGoalTeam: 0 | 1 = 1;
   let excitement = 0;
-  let flags: { mesh: THREE.Mesh; phase: number }[] = [];
 
   const ensureRigs = (s: MatchState) => {
     if (rigsFor === s && rigs.length === s.players.length) return;
