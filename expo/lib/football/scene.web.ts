@@ -5,7 +5,7 @@
 
 import * as THREE from "three";
 
-import { attackDir, clamp, PITCH, type MatchState, type PathPoint, type Player } from "./engine";
+import { attackDir, clamp, passOptions, PITCH, type MatchState, type PathPoint, type Player } from "./engine";
 
 export type AimPreview = {
   points: PathPoint[];
@@ -47,9 +47,9 @@ export function createMatchScene(canvas: HTMLCanvasElement): MatchScene | null {
   renderer.setPixelRatio(Math.min(2, (typeof window !== "undefined" && window.devicePixelRatio) || 1));
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(46, 16 / 9, 0.5, 600);
-  camera.position.set(0, 34, 46);
-  camera.lookAt(0, 0, 0);
+  const camera = new THREE.PerspectiveCamera(50, 16 / 9, 0.5, 600);
+  camera.position.set(-21, 17, 0);
+  camera.lookAt(11, 1, 0);
 
   // -------------------------------------------------------------------------------------------
   // Materials
@@ -646,6 +646,33 @@ export function createMatchScene(canvas: HTMLCanvasElement): MatchScene | null {
   defenderRing.visible = false;
   add(defenderRing);
 
+  // Pass options: a ring under every teammate the user can play in, with the lane drawn from the
+  // ball so the open passes are readable at a glance.
+  const MAX_OPTIONS = 8;
+  const optionRingGeo = new THREE.RingGeometry(0.52, 0.68, 24);
+  const optionRings: THREE.Mesh[] = [];
+  const optionLaneGeo = new THREE.BoxGeometry(1, 0.02, 0.07);
+  const optionLanes: THREE.Mesh[] = [];
+  for (let i = 0; i < MAX_OPTIONS; i += 1) {
+    const ring = new THREE.Mesh(
+      optionRingGeo,
+      new THREE.MeshBasicMaterial({ color: 0x35e0ff, transparent: true, opacity: 0.8, side: THREE.DoubleSide }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.036;
+    ring.visible = false;
+    add(ring);
+    optionRings.push(ring);
+    const lane = new THREE.Mesh(
+      optionLaneGeo,
+      new THREE.MeshBasicMaterial({ color: 0x9becff, transparent: true, opacity: 0.28, depthWrite: false }),
+    );
+    lane.position.y = 0.03;
+    lane.visible = false;
+    add(lane);
+    optionLanes.push(lane);
+  }
+
   // Aim trajectory dots
   const MAX_DOTS = 40;
   const dots = new THREE.InstancedMesh(
@@ -661,8 +688,8 @@ export function createMatchScene(canvas: HTMLCanvasElement): MatchScene | null {
   // -------------------------------------------------------------------------------------------
   // Camera state
 
-  const camPos = new THREE.Vector3(6, 34, 46);
-  const camLook = new THREE.Vector3(0, 0, -2);
+  const camPos = new THREE.Vector3(-21, 17, 0);
+  const camLook = new THREE.Vector3(11, 1, 0);
   const desiredPos = new THREE.Vector3();
   const desiredLook = new THREE.Vector3();
   let aspect = 16 / 9;
@@ -749,8 +776,8 @@ export function createMatchScene(canvas: HTMLCanvasElement): MatchScene | null {
     rig.body.rotation.x = running ? Math.sin(rig.phase) * 0.06 : 0;
     rig.head.rotation.y = running ? Math.sin(time * 1.3 + rig.idle) * 0.18 : Math.sin(time * 0.9 + rig.idle) * 0.5;
 
-    // decide pose: the player with the ball looks ready to release it
-    const deciding = s.phase === "decide" && s.decide?.taker === p.id;
+    // the player the user controls with the ball looks ready to release it
+    const deciding = s.controlledId === p.id && s.ball.owner === p.id;
     if (deciding) {
       rig.body.rotation.z = -0.08;
       rig.armL.rotation.z = -0.55;
@@ -874,10 +901,15 @@ export function createMatchScene(canvas: HTMLCanvasElement): MatchScene | null {
     const goalTeam: 0 | 1 | null = s.phase === "goal" ? s.lastGoalTeam : null;
     for (let i = 0; i < s.players.length; i += 1) animatePlayer(s.players[i], rigs[i], s, d, elapsed, goalTeam);
 
-    // Decide markers
-    const taker = s.phase === "decide" && s.decide ? s.players[s.decide.taker] : null;
+    // Controlled-player marker: the red man the user is playing with right now.
     const carrier = s.ball.owner == null ? null : s.players[s.ball.owner];
-    const selectedDefender = s.phase === "play" && carrier?.team !== s.userTeam && s.selectedDefender != null ? s.players[s.selectedDefender] : null;
+    const controlled = s.controlledId != null ? s.players[s.controlledId] : null;
+    const taker = controlled;
+    const receiver = s.ball.owner == null && s.ball.passTo >= 0 ? s.players[s.ball.passTo] : null;
+    const selectedDefender =
+      s.phase === "play" && carrier != null && carrier.team !== s.userTeam && s.selectedDefender != null
+        ? s.players[s.selectedDefender]
+        : null;
     if (taker) {
       takerRing.visible = true;
       takerRing.position.x = taker.x;
@@ -890,6 +922,42 @@ export function createMatchScene(canvas: HTMLCanvasElement): MatchScene | null {
     } else {
       takerRing.visible = false;
       takerCone.visible = false;
+    }
+
+    // Pass options for the man on the ball: rings on every teammate plus the passing lane.
+    const showOptions = carrier != null && carrier.team === s.userTeam && s.phase === "play";
+    if (showOptions && carrier) {
+      const opts = passOptions(s, carrier.id).sort((a, b) => b.open - a.open).slice(0, MAX_OPTIONS);
+      for (let i = 0; i < MAX_OPTIONS; i += 1) {
+        const ring = optionRings[i];
+        const lane = optionLanes[i];
+        const o = opts[i];
+        if (!o) {
+          ring.visible = false;
+          lane.visible = false;
+          continue;
+        }
+        const p = s.players[o.id];
+        const aimed = preview?.targetId === o.id;
+        ring.visible = true;
+        ring.position.x = p.x;
+        ring.position.z = p.z;
+        const s2 = (aimed ? 1.35 : 1) * (1 + Math.sin(elapsed * 6 + i) * 0.06);
+        ring.scale.set(s2, s2, s2);
+        (ring.material as THREE.MeshBasicMaterial).color.setHex(o.open > 0.45 ? 0x35e0ff : 0xffb347);
+        (ring.material as THREE.MeshBasicMaterial).opacity = aimed ? 1 : 0.72;
+        const dx = p.x - s.ball.x;
+        const dz = p.z - s.ball.z;
+        const len = Math.hypot(dx, dz);
+        lane.visible = true;
+        lane.position.set(s.ball.x + dx / 2, 0.03, s.ball.z + dz / 2);
+        lane.scale.set(Math.max(0.4, len - 1.1), 1, 1);
+        lane.rotation.y = -Math.atan2(dz, dx);
+        (lane.material as THREE.MeshBasicMaterial).opacity = aimed ? 0.5 : 0.22;
+      }
+    } else {
+      for (const r of optionRings) r.visible = false;
+      for (const l of optionLanes) l.visible = false;
     }
 
     // Ball + rolling physics + shadow
@@ -930,11 +998,11 @@ export function createMatchScene(canvas: HTMLCanvasElement): MatchScene | null {
       dots.count = 0;
     }
 
-    if (preview && preview.targetId != null) {
-      const q = s.players[preview.targetId];
+    const ringOn = preview && preview.targetId != null ? s.players[preview.targetId] : receiver;
+    if (ringOn) {
       targetRing.visible = true;
-      targetRing.position.x = q.x;
-      targetRing.position.z = q.z;
+      targetRing.position.x = ringOn.x;
+      targetRing.position.z = ringOn.z;
       const pulse = 1 + Math.sin(elapsed * 8) * 0.1;
       targetRing.scale.set(pulse, pulse, pulse);
     } else {
@@ -951,31 +1019,29 @@ export function createMatchScene(canvas: HTMLCanvasElement): MatchScene | null {
       defenderRing.visible = false;
     }
 
-    // Broadcast camera: high, angled, zoomed on the ball, leading the play
-    let focusX: number;
-    let focusZ: number;
-    let zoom = 1;
-    if (taker) {
-      focusX = clamp(taker.x, -40, 40) * 0.92;
-      focusZ = clamp(taker.z, -22, 22) * 0.55;
-      zoom = 0.86;
-    } else if (s.phase === "goal") {
-      focusX = clamp(b.x, -50, 50) * 0.95;
-      focusZ = clamp(b.z, -20, 20) * 0.5;
-      zoom = 0.9;
-    } else {
-      focusX = clamp(b.x + b.vx * 0.42, -41, 41) * 0.9;
-      focusZ = clamp(b.z + b.vz * 0.3, -26, 26) * 0.45;
-      zoom = 1;
-    }
-    const zs = portrait * zoom;
-    const camHeight = 26.5 * zs;
-    const camBack = 33.5 * zs;
-    desiredPos.set(focusX + 1.3, camHeight + Math.sin(elapsed * 0.5) * 0.25, camBack);
-    desiredLook.set(focusX + 0.8, 0.4, focusZ - 4.5 * zoom);
+    // Camera: three-quarter view from behind the attacking team, always looking up the pitch at
+    // the goal the red team attacks. It follows the ball, widens in build-up and tightens near
+    // goal / during a shot.
+    const focusX = clamp(b.x + b.vx * 0.4, -PITCH.halfL + 3, PITCH.halfL - 3);
+    const focusZ = clamp(b.z + b.vz * 0.25, -PITCH.halfW + 6, PITCH.halfW - 6);
+    const goalDist = Math.hypot(PITCH.halfL - focusX, focusZ);
+    const tight = clamp(1 - (goalDist - 15) / 36, 0, 1);
+    const shotZoom = b.shot ? clamp(1 - s.shotT / 1.1, 0, 1) : 0;
+    const zk = clamp(tight * 0.6 + shotZoom * 0.5, 0, 1);
+    // Restarts pull back so both teams are in frame; open play tracks the ball.
+    const wide = s.phase === "kickoff" || s.phase === "setpiece" || s.phase === "halftime" || s.phase === "goal" ? 1 : 0;
+    const back = (21 - 4.5 * zk + 8 * wide) * portrait;
+    const height = (17 - 3.5 * zk + 6 * wide) * portrait;
+    const ahead = 11 + 3.5 * zk - 4 * wide;
+    desiredPos.set(
+      Math.max(focusX - back, -PITCH.halfL - 0.4),
+      height + Math.sin(elapsed * 0.6) * 0.18,
+      clamp(focusZ + 1.2, -PITCH.halfW - 8, PITCH.halfW + 8),
+    );
+    desiredLook.set(focusX + ahead, 1.1, focusZ * 0.6);
 
-    const kCam = 1 - Math.exp(-2.9 * d);
-    const kLook = 1 - Math.exp(-4.4 * d);
+    const kCam = 1 - Math.exp(-3.4 * d);
+    const kLook = 1 - Math.exp(-4.8 * d);
     camPos.lerp(desiredPos, kCam);
     camLook.lerp(desiredLook, kLook);
     camera.position.copy(camPos);

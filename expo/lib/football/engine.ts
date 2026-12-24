@@ -96,6 +96,8 @@ export type Ball = {
   owner: number | null;
   lastTeam: 0 | 1;
   lastTouch: number;
+  /** True while the free ball is a shot at goal (keeper reacts, camera tightens). */
+  shot: boolean;
   passTo: number;
   lockedTo: number;
   lockT: number;
@@ -106,13 +108,7 @@ export type Ball = {
   curveT: number;
 };
 
-export type Phase = "kickoff" | "play" | "decide" | "goal" | "setpiece" | "penalty" | "halftime" | "fulltime";
-
-export type Decide = {
-  taker: number;
-  penalty: boolean;
-  since: number;
-};
+export type Phase = "kickoff" | "play" | "goal" | "setpiece" | "penalty" | "halftime" | "fulltime";
 
 export type SetPiece = {
   type: "throwin" | "goalkick" | "corner" | "freekick";
@@ -154,7 +150,6 @@ export type MatchState = {
   half: 1 | 2;
   phase: Phase;
   phaseT: number;
-  decide: Decide | null;
   penalty: Penalty | null;
   setPiece: SetPiece | null;
   kickoffTeam: 0 | 1;
@@ -171,6 +166,12 @@ export type MatchState = {
   userTackle: UserTackle | null;
   /** Defender the user selected for a tackle (for the on-pitch ring). */
   selectedDefender: number | null;
+  /** The red player the user controls right now: the carrier, or the defender chasing the ball. */
+  controlledId: number | null;
+  /** Short lock so the user cannot fire a second action on top of the first. */
+  actLockT: number;
+  /** Seconds since the last shot (drives the camera zoom-in). */
+  shotT: number;
   /** Small cooldowns so woodwork events are not spammed. */
   woodworkT: number;
 };
@@ -266,6 +267,7 @@ function makeBall(): Ball {
     owner: null,
     lastTeam: 1,
     lastTouch: -1,
+    shot: false,
     passTo: -1,
     lockedTo: -1,
     lockT: 0,
@@ -286,7 +288,6 @@ export function createMatch(seed = 20261224): MatchState {
     half: 1,
     phase: "kickoff",
     phaseT: 0,
-    decide: null,
     penalty: null,
     setPiece: null,
     kickoffTeam: 0,
@@ -301,6 +302,9 @@ export function createMatch(seed = 20261224): MatchState {
     shots: [0, 0],
     userTackle: null,
     selectedDefender: null,
+    controlledId: null,
+    actLockT: 0,
+    shotT: 0,
     woodworkT: 0,
   };
   for (const team of [0, 1] as const) {
@@ -385,15 +389,17 @@ export function setupKickoff(s: MatchState, team: 0 | 1): void {
   b.curveZ = 0;
   b.curveT = 0;
   b.lastTeam = (1 - team) as 0 | 1;
+  b.shot = false;
   s.kickoffTeam = team;
   s.kickoffTaker = team * 11 + 10;
   s.phase = "kickoff";
   s.phaseT = 0;
-  s.decide = null;
   s.penalty = null;
   s.setPiece = null;
   s.userTackle = null;
   s.selectedDefender = null;
+  s.controlledId = null;
+  s.actLockT = 0;
   s.possTeam = team;
 }
 
@@ -435,13 +441,14 @@ function startSetPiece(
   b.curveZ = 0;
   b.curveT = 0;
   b.lastTeam = (1 - team) as 0 | 1;
+  b.shot = false;
   s.setPiece = { type, team, x: b.x, z: b.z, taker };
   s.phase = "setpiece";
   s.phaseT = 0;
-  s.decide = null;
   s.penalty = null;
   s.userTackle = null;
   s.selectedDefender = null;
+  s.controlledId = null;
   s.possTeam = team;
   for (const p of s.players) {
     p.vx = 0;
@@ -468,10 +475,10 @@ export function enterPenalty(s: MatchState, team: 0 | 1): void {
   s.penalty = { team, x: spotX, z: 0, taker };
   s.phase = "penalty";
   s.phaseT = 0;
-  s.decide = null;
   s.setPiece = null;
   s.userTackle = null;
   s.selectedDefender = null;
+  s.controlledId = team === s.userTeam ? taker : null;
   s.possTeam = team;
   const b = s.ball;
   b.x = spotX;
@@ -512,57 +519,6 @@ export function enterPenalty(s: MatchState, team: 0 | 1): void {
     p.diveT = 0;
   }
   pushEvent(s, "penalty", "ركلة جزاء!", team);
-  if (team === 0) {
-    enterDecide(s, taker, true);
-  }
-}
-
-export function enterDecide(s: MatchState, pid: number, penalty: boolean): void {
-  const p = s.players[pid];
-  const b = s.ball;
-  s.phase = "decide";
-  s.phaseT = 0;
-  s.decide = { taker: pid, penalty, since: 0 };
-  if (penalty && s.penalty) {
-    b.x = s.penalty.x;
-    b.z = s.penalty.z;
-    b.y = PITCH.ballR;
-    p.x = s.penalty.x - attackDir(p.team) * 1.15;
-    p.z = s.penalty.z;
-    p.yaw = p.team === 0 ? 0 : Math.PI;
-  } else {
-    // Settle the ball at the taker's feet so the drag preview starts from a clean spot.
-    b.x = clamp(p.x + Math.cos(p.yaw) * 0.5, -PITCH.halfL, PITCH.halfL);
-    b.z = clamp(p.z + Math.sin(p.yaw) * 0.5, -PITCH.halfW, PITCH.halfW);
-    b.y = PITCH.ballR;
-  }
-  b.owner = pid;
-  b.vx = 0;
-  b.vy = 0;
-  b.vz = 0;
-  b.prevX = b.x;
-  b.prevZ = b.z;
-  b.prevY = b.y;
-  b.passTo = -1;
-  b.lockedTo = -1;
-  b.lockT = 0;
-  b.curveX = 0;
-  b.curveZ = 0;
-  b.curveT = 0;
-  b.lastTouch = pid;
-  b.lastTeam = p.team;
-  p.act = 4;
-  p.actT = 0.35;
-  for (const q of s.players) {
-    q.vx = 0;
-    q.vz = 0;
-    q.dive = 0;
-    q.diveT = 0;
-    q.guessT = 0;
-  }
-  s.userTackle = null;
-  s.selectedDefender = null;
-  s.possTeam = p.team;
 }
 
 function giveBall(s: MatchState, pid: number): void {
@@ -577,6 +533,7 @@ function giveBall(s: MatchState, pid: number): void {
   b.curveX = 0;
   b.curveZ = 0;
   b.curveT = 0;
+  b.shot = false;
   b.lastTouch = pid;
   b.lastTeam = p.team;
   // Soften the ball instead of teleporting it onto the foot.
@@ -592,13 +549,16 @@ function giveBall(s: MatchState, pid: number): void {
   s.possTeam = p.team;
   s.userTackle = null;
   s.selectedDefender = null;
-  if (p.team === s.userTeam) {
-    enterDecide(s, pid, false);
-  } else if (s.phase !== "play") {
+  // Play never freezes on reception: possession simply changes hands and the game flows on.
+  if (s.phase !== "play") {
     s.phase = "play";
     s.phaseT = 0;
     s.setPiece = null;
     s.penalty = null;
+  }
+  if (p.team === s.userTeam) {
+    s.controlledId = pid;
+    s.selectedDefender = null;
   }
 }
 
@@ -617,12 +577,48 @@ type Kinematics = {
   shot: boolean;
 };
 
+/** Where a receiver will be a moment from now (used by the AI to score pass options). */
 function targetLead(s: MatchState, q: Player): { x: number; z: number } {
-  const lead = 0.34;
+  const lead = clamp(hypot(q.x - s.ball.x, q.z - s.ball.z) / 18, 0.25, 1.2);
   return {
     x: clamp(q.x + q.vx * lead, -PITCH.halfL + 1.2, PITCH.halfL - 1.2),
     z: clamp(q.z + q.vz * lead, -PITCH.halfW + 1.2, PITCH.halfW - 1.2),
   };
+}
+
+/** Speed that makes a rolling pass travel roughly `dist` metres. */
+function speedForDistance(dist: number): number {
+  return clamp(Math.sqrt(2 * PLAY.rollDecel * Math.max(0.5, dist)), 7.5, 30);
+}
+
+/**
+ * Where the receiver will be when the pass arrives, and how hard to play it.
+ * Iterates a few times so a long pass is led properly instead of aimed at today's feet.
+ */
+function passSolution(
+  bx: number,
+  bz: number,
+  q: Player,
+  power: number,
+): { tx: number; tz: number; speed: number; T: number; dist: number } {
+  let tx = q.x;
+  let tz = q.z;
+  let speed = speedForDistance(hypot(tx - bx, tz - bz));
+  let T = 0.2;
+  let dist = hypot(tx - bx, tz - bz);
+  for (let i = 0; i < 4; i += 1) {
+    // Time the ball needs to roll the intended distance (decelerating the whole way).
+    T = (2 * dist) / Math.max(1, speed);
+    tx = clamp(q.x + q.vx * T, -PITCH.halfL + 1, PITCH.halfL - 1);
+    tz = clamp(q.z + q.vz * T, -PITCH.halfW + 1, PITCH.halfW - 1);
+    dist = hypot(tx - bx, tz - bz);
+    // Under-hit passes drop short so the receiver comes back to meet them; hard passes are
+    // played into the space ahead of his run.
+    const wanted = clamp(dist * (0.78 + 0.42 * power), 2.2, 70);
+    speed = speedForDistance(wanted);
+    T = (2 * wanted) / Math.max(1, speed);
+  }
+  return { tx, tz, speed, T, dist };
 }
 
 function kickKinematics(s: MatchState, p: Player, aim: Aim): Kinematics {
@@ -656,20 +652,19 @@ function kickKinematics(s: MatchState, p: Player, aim: Aim): Kinematics {
   if (aim.targetId != null && !pen) {
     const q = s.players[aim.targetId];
     if (q) {
-      const lead = targetLead(s, q);
-      const dx0 = lead.x - bx;
-      const dz0 = lead.z - bz;
+      const sol = passSolution(bx, bz, q, power);
+      const dx0 = sol.tx - bx;
+      const dz0 = sol.tz - bz;
       const baseDist = hypot(dx0, dz0) || 1;
-      const distWanted = clamp(baseDist * (0.72 + 0.58 * power), 2.4, 66);
-      const speed = clamp(Math.sqrt(2 * PLAY.rollDecel * distWanted), 7, 29);
+      const speed = sol.speed;
       const ux = dx0 / baseDist;
       const uz = dz0 / baseDist;
-      const T = clamp(distWanted / (speed * 0.62), 0.25, 3.2);
+      const T = clamp(sol.T, 0.2, 3.4);
       const aLat = curve * PLAY.curveAccel;
       // skew the launch so the bow ends up back on the target line at time T
       const skew = -0.5 * aLat * T;
       let vy = 0;
-      if (power > 0.7) vy = clamp(1.2 + (power - 0.7) * 9, 1.2, 4);
+      if (power > 0.82 && baseDist > 22) vy = clamp(1 + (power - 0.82) * 8, 1, 3.4);
       return {
         vx: ux * speed + -uz * skew,
         vy,
@@ -823,6 +818,7 @@ export function kick(s: MatchState, pid: number, aim: Aim): void {
   b.prevX = b.x;
   b.prevZ = b.z;
   b.prevY = b.y;
+  b.shot = kin.shot;
 
   // Face the kick and play the kick animation.
   const sp = hypot(kin.vx, kin.vz);
@@ -831,16 +827,22 @@ export function kick(s: MatchState, pid: number, aim: Aim): void {
   p.actT = aim.hold ? 0.18 : 0.34;
   p.thinkT = 0.5 + rnd(s) * 0.5;
   p.carryT = 0;
-  if (s.phase === "decide" || s.phase === "penalty" || s.phase === "setpiece" || s.phase === "kickoff") {
+  if (s.phase === "penalty" || s.phase === "setpiece" || s.phase === "kickoff") {
     s.phase = "play";
     s.phaseT = 0;
   }
-  s.decide = null;
   s.penalty = null;
   s.setPiece = null;
   s.possTeam = p.team;
+  // One action at a time: the next user kick has to wait for this one to clear the boot.
+  if (p.team === s.userTeam) {
+    s.actLockT = 0.32;
+    s.controlledId = null;
+    s.selectedDefender = null;
+  }
   if (kin.shot) {
     s.shots[p.team] += 1;
+    s.shotT = 0;
     // Keeper of the defending team starts reacting immediately.
     const gk = keeperOf(s, (1 - p.team) as 0 | 1);
     gk.guessT = 0.9;
@@ -853,10 +855,10 @@ export function penaltySpot(team: 0 | 1): { x: number; z: number } {
 }
 
 /** Simulates the exact kick for the on-screen curved trajectory guide. */
-export function previewKick(s: MatchState, aim: Aim): KickPreview {
-  const takerId = s.decide?.taker;
-  if (takerId == null) return { points: [], targetId: aim.targetId, shot: false, power: aim.power };
-  const p = s.players[takerId];
+export function previewKick(s: MatchState, aim: Aim, takerId?: number | null): KickPreview {
+  const id = takerId ?? s.ball.owner;
+  if (id == null) return { points: [], targetId: aim.targetId, shot: false, power: aim.power };
+  const p = s.players[id];
   const kin = kickKinematics(s, p, aim);
   const points: PathPoint[] = [];
   let x = s.ball.x;
@@ -913,16 +915,17 @@ export function previewKick(s: MatchState, aim: Aim): KickPreview {
   return { points, targetId: aim.targetId, shot: kin.shot, power: aim.power };
 }
 
-/** AI decision for a carrier (also used by autoAct): shoot, pass, or dribble on. */
+/** AI decision for a carrier: shoot, pass, or dribble on. */
 export function chooseAim(s: MatchState, pid: number, penalty = false): Aim {
   const p = s.players[pid];
   const dir = attackDir(p.team);
   const b = s.ball;
-  const bx = s.decide?.taker === pid ? b.x : p.x + Math.cos(p.yaw) * 0.5;
-  const bz = s.decide?.taker === pid ? b.z : p.z + Math.sin(p.yaw) * 0.5;
+  const owns = b.owner === pid;
+  const bx = owns ? b.x : p.x + Math.cos(p.yaw) * 0.5;
+  const bz = owns ? b.z : p.z + Math.sin(p.yaw) * 0.5;
   const gx = attackGoalX(p.team);
   const oppKeeper = keeperOf(s, (1 - p.team) as 0 | 1);
-  const isPen = penalty || s.decide?.penalty === true || (s.penalty != null && s.phase !== "play");
+  const isPen = penalty || (s.penalty != null && s.phase !== "play");
 
   if (isPen) {
     const side = oppKeeper.z > 0.2 ? -1 : oppKeeper.z < -0.2 ? 1 : rnd(s) < 0.5 ? -1 : 1;
@@ -1015,24 +1018,48 @@ export function chooseAim(s: MatchState, pid: number, penalty = false): Aim {
   return { dirX: dx / d, dirZ: dz / d, power: 0.24, targetId: null, hold: true, curve: 0 };
 }
 
-export function autoAct(s: MatchState): boolean {
-  if (s.phase !== "decide" || !s.decide) return false;
-  const d = s.decide;
-  const aim = chooseAim(s, d.taker, d.penalty || s.penalty != null);
-  if (d.penalty || s.penalty) aim.penalty = true;
-  kick(s, d.taker, aim);
+/** The red player the user can act with right now (carrier, or penalty taker). */
+export function userCarrier(s: MatchState): Player | null {
+  if (s.phase === "penalty") {
+    const pen = s.penalty;
+    if (!pen || pen.team !== s.userTeam) return null;
+    return s.players[pen.taker];
+  }
+  if (s.phase !== "play") return null;
+  const id = s.ball.owner;
+  if (id == null) return null;
+  const p = s.players[id];
+  return p.team === s.userTeam ? p : null;
+}
+
+/**
+ * The user releases the ball: a pass, a shot or a clearance. Only the player who actually
+ * holds the ball can kick, and only one action can be live at a time.
+ */
+export function applyUserAim(s: MatchState, aim: Aim): boolean {
+  if (s.actLockT > 0) return false;
+  const p = userCarrier(s);
+  if (!p) return false;
+  const isPen = s.phase === "penalty";
+  const finalAim: Aim = isPen ? { ...aim, penalty: true } : aim;
+  kick(s, p.id, finalAim);
   return true;
 }
 
-export function applyUserAim(s: MatchState, aim: Aim): boolean {
-  if (s.phase !== "decide" && s.phase !== "penalty") return false;
-  const d = s.decide;
-  if (!d && s.phase === "penalty") return false;
-  const pid = d ? d.taker : s.players.find((p) => p.team === s.userTeam && p.id === 10)!.id;
-  const isPen = (d?.penalty ?? false) || s.penalty != null;
-  const finalAim: Aim = isPen ? { ...aim, penalty: true } : aim;
-  kick(s, pid, finalAim);
-  return true;
+/** Pass options for the on-screen guide: every teammate the user can play in. */
+export function passOptions(s: MatchState, takerId: number): { id: number; x: number; z: number; open: number; d: number }[] {
+  const p = s.players[takerId];
+  if (!p) return [];
+  const out: { id: number; x: number; z: number; open: number; d: number }[] = [];
+  const b = s.ball;
+  for (const q of s.players) {
+    if (q.team !== p.team || q.id === p.id) continue;
+    const d = hypot(q.x - b.x, q.z - b.z);
+    if (d < 2.5 || d > 45) continue;
+    const open = laneOpenness(s, b.x, b.z, q.x, q.z, p.team);
+    out.push({ id: q.id, x: q.x, z: q.z, open, d });
+  }
+  return out;
 }
 
 /** User directs a defender toward the opponent carrier to attempt a tackle. */
@@ -1139,25 +1166,44 @@ function dribblePoint(s: MatchState, p: Player): { x: number; z: number } {
   return { x: tx, z: tz };
 }
 
-/** Where a player can meet a moving ball earliest (closed-form approximation). */
+/**
+ * Earliest point where this player can actually meet the moving ball. The ball is simulated with
+ * the same drag / gravity / rolling friction the real ball uses, so the receiver's run is timed
+ * with the pass instead of guessing.
+ */
 function interceptPoint(s: MatchState, p: Player): { x: number; z: number } {
   const b = s.ball;
   let vx = b.vx;
   let vz = b.vz;
+  let vy = b.vy;
+  let y = b.y;
   let x = b.x;
   let z = b.z;
-  const k = 0.85;
-  const dt = 0.12;
-  const maxV = p.pace * 1.08;
-  for (let t = dt; t <= 2.6; t += dt) {
-    const f = Math.exp(-k * dt);
-    vx *= f;
-    vz *= f;
+  const dt = 0.05;
+  const maxV = p.pace * 1.06;
+  for (let t = dt; t <= 3.2; t += dt) {
+    vy -= PLAY.gravity * dt;
+    const drag = Math.exp(-PLAY.airDrag * dt);
+    vx *= drag;
+    vz *= drag;
+    vy *= drag;
     x += vx * dt;
+    y += vy * dt;
     z += vz * dt;
-    if (Math.abs(x) > PITCH.halfL - 0.4 || Math.abs(z) > PITCH.halfW - 0.4) return { x: clamp(x, -PITCH.halfL, PITCH.halfL), z: clamp(z, -PITCH.halfW, PITCH.halfW) };
-    const d = hypot(x - p.x, z - p.z);
-    if (d <= maxV * t + 0.45) return { x, z };
+    if (y <= PITCH.ballR) {
+      y = PITCH.ballR;
+      vy = vy < -1 ? -vy * PLAY.bounce : 0;
+      const sp = hypot(vx, vz);
+      if (sp > 0.001) {
+        const ns = Math.max(0, sp - PLAY.rollDecel * dt);
+        vx *= ns / sp;
+        vz *= ns / sp;
+      }
+    }
+    if (Math.abs(x) > PITCH.halfL - 0.3 || Math.abs(z) > PITCH.halfW - 0.3) {
+      return { x: clamp(x, -PITCH.halfL, PITCH.halfL), z: clamp(z, -PITCH.halfW, PITCH.halfW) };
+    }
+    if (hypot(x - p.x, z - p.z) <= maxV * t + 0.5) return { x, z };
   }
   return { x: clamp(x, -PITCH.halfL, PITCH.halfL), z: clamp(z, -PITCH.halfW, PITCH.halfW) };
 }
@@ -1397,28 +1443,34 @@ function moveBall(s: MatchState, dt: number): void {
   b.prevY = b.y;
   if (b.owner != null) {
     const p = s.players[b.owner];
-    // Soft spring carry: the ball lags behind the foot and rolls with real velocity.
-    const tx = p.x + Math.cos(p.yaw) * 0.52;
-    const tz = p.z + Math.sin(p.yaw) * 0.5;
-    const k = 46;
-    const c = 9.5;
+    // The carrier keeps the ball: a stiff spring pins it just ahead of his running foot, so the
+    // ball rolls with him instead of being dropped or left behind.
+    const tx = p.x + Math.cos(p.yaw) * 0.55;
+    const tz = p.z + Math.sin(p.yaw) * 0.55;
+    const k = 120;
+    const c = 15;
     const ax = (tx - b.x) * k - b.vx * c;
     const az = (tz - b.z) * k - b.vz * c;
-    b.vx += clamp(ax, -90, 90) * dt;
-    b.vz += clamp(az, -90, 90) * dt;
+    b.vx += clamp(ax, -220, 220) * dt;
+    b.vz += clamp(az, -220, 220) * dt;
     b.x += b.vx * dt;
     b.z += b.vz * dt;
+    // A hard turn can stretch the spring for one frame; pull the ball back in instead of
+    // letting it break loose or snap somewhere else.
+    const sx = b.x - p.x;
+    const sz = b.z - p.z;
+    const stretch = hypot(sx, sz);
+    if (stretch > 1.6) {
+      const f = 1.6 / stretch;
+      b.x = p.x + sx * f;
+      b.z = p.z + sz * f;
+      b.vx *= 0.4;
+      b.vz *= 0.4;
+    }
     b.y = PITCH.ballR;
     b.vy = 0;
+    b.shot = false;
     b.rolling += hypot(b.vx, b.vz) * dt;
-    // If the ball is stretched too far behind (turn/stumble), it becomes loose.
-    if (hypot(b.x - p.x, b.z - p.z) > 2.0) {
-      b.owner = null;
-      b.lastTouch = p.id;
-      b.lastTeam = p.team;
-      b.lockT = 0.15;
-      b.lockedTo = p.id;
-    }
     return;
   }
 
@@ -1481,11 +1533,9 @@ function keeperSave(s: MatchState, k: Player): boolean {
     pushEvent(s, "save", "الحارس استلم الكورة", k.team);
     return true;
   }
-  // Parry: punch the ball away from goal and out of the danger zone.
+  // Parry: punch the ball away from goal and out of the danger zone (no position snap).
   const dir = attackDir(k.team);
   const side = Math.sign(dz) || (rnd(s) < 0.5 ? -1 : 1);
-  b.x = k.x + dir * 0.5;
-  b.z = k.z + side * 0.35;
   b.vx = dir * (3.2 + rnd(s) * 3.6) + b.vx * 0.12;
   b.vz = side * (2.6 + rnd(s) * 3.8) + b.vz * 0.15;
   b.vy = clamp(Math.abs(b.vy) * 0.35 + 2.6, 1.6, 6.5);
@@ -1518,6 +1568,18 @@ function tryPickups(s: MatchState): void {
       if (d < PLAY.controlR + 0.35) giveBall(s, p.id);
     }
     return;
+  }
+  // The intended receiver gets first claim on the pass, so a pass is received by the man it was
+  // played to (and an opponent standing in the lane can still cut it out).
+  if (b.passTo >= 0) {
+    const q = s.players[b.passTo];
+    if (q && q.stun <= 0 && b.y < 1.35) {
+      const dq = hypot(b.x - q.x, b.z - q.z);
+      if (dq < PLAY.controlR + 0.45) {
+        giveBall(s, q.id);
+        return;
+      }
+    }
   }
   let best = -1;
   let bestD = 99;
@@ -1655,10 +1717,9 @@ function tryTackle(s: MatchState, pid: number, targetPid: number, user: boolean)
   if (s.userTeam === p.team) s.selectedDefender = p.id;
   if (rnd(s) < chance) {
     p.tackleT = 0.7;
-    b.x = clamp(o.x - dx * 0.15, -PITCH.halfL, PITCH.halfL);
-    b.z = clamp(o.z - dz * 0.15, -PITCH.halfW, PITCH.halfW);
-    b.vx = 0;
-    b.vz = 0;
+    // The ball is already within tackling distance: hand it over instead of moving it.
+    b.vx *= 0.2;
+    b.vz *= 0.2;
     giveBall(s, pid);
     pushEvent(s, "tackle", user ? "قطع الكورة! تدخل ناجح" : "افتكاك ناجح", p.team);
     return true;
@@ -1680,11 +1741,11 @@ function scoreGoal(s: MatchState, team: 0 | 1): void {
   s.possTeam = team;
   s.phase = "goal";
   s.phaseT = 0;
-  s.decide = null;
   s.penalty = null;
   s.setPiece = null;
   s.userTackle = null;
   s.selectedDefender = null;
+  s.controlledId = null;
   const b = s.ball;
   b.owner = null;
   b.passTo = -1;
@@ -1705,11 +1766,11 @@ function scoreGoal(s: MatchState, team: 0 | 1): void {
 function enterHalftime(s: MatchState): void {
   s.phase = "halftime";
   s.phaseT = 0;
-  s.decide = null;
   s.penalty = null;
   s.setPiece = null;
   s.userTackle = null;
   s.selectedDefender = null;
+  s.controlledId = null;
   s.ball.owner = null;
   for (const p of s.players) {
     p.vx = 0;
@@ -1721,11 +1782,11 @@ function enterHalftime(s: MatchState): void {
 function enterFulltime(s: MatchState): void {
   s.phase = "fulltime";
   s.phaseT = 0;
-  s.decide = null;
   s.penalty = null;
   s.setPiece = null;
   s.userTackle = null;
   s.selectedDefender = null;
+  s.controlledId = null;
   s.ball.owner = null;
   for (const p of s.players) {
     p.vx = 0;
@@ -1745,6 +1806,7 @@ type TeamCtx = {
   chase: [number, number];
   presser: [number, number];
   cover: [number, number];
+  /** The one player whose job is to run onto the moving ball (pass receiver / loose-ball chaser). */
   runner: number;
 };
 
@@ -1752,6 +1814,12 @@ function buildContext(s: MatchState): TeamCtx {
   const b = s.ball;
   const ctx: TeamCtx = { chase: [-1, -1], presser: [-1, -1], cover: [-1, -1], runner: -1 };
   const owner = b.owner != null ? s.players[b.owner] : null;
+  // The intended receiver is decided once, for the whole pitch, not per team: otherwise the
+  // defending team's chaser overwrote it and the pass was never actually met by its target.
+  if (owner == null) {
+    if (b.passTo >= 0) ctx.runner = b.passTo;
+    else if (b.lockedTo >= 0 && b.lockT > 0) ctx.runner = b.lockedTo;
+  }
   // Nearest to the ball (or the predicted intercept) per team.
   for (const team of [0, 1] as const) {
     let c1 = -1;
@@ -1794,14 +1862,21 @@ function buildContext(s: MatchState): TeamCtx {
     ctx.presser[team] = p1;
     ctx.cover[team] = p2;
     ctx.chase[team] = c1;
-    if (isPassTeam) {
-      ctx.runner = b.passTo;
-    } else if (owner == null && b.lockedTo >= 0 && b.lockT > 0 && s.players[b.lockedTo].team === team) {
-      ctx.runner = b.lockedTo;
-    } else if (owner == null) {
-      ctx.runner = c1;
-    }
     void c2;
+  }
+  // A loose ball nobody was named for: the closest player from either side goes for it.
+  if (owner == null && ctx.runner < 0) {
+    let best = -1;
+    let bestD = Infinity;
+    for (const p of s.players) {
+      if (p.isKeeper) continue;
+      const d = hypot(p.x - b.x, p.z - b.z);
+      if (d < bestD) {
+        bestD = d;
+        best = p.id;
+      }
+    }
+    ctx.runner = best;
   }
   return ctx;
 }
@@ -1821,12 +1896,8 @@ function pressureFactor(s: MatchState, owner: Player): number {
 export function advance(s: MatchState, dtRaw: number): void {
   const dt = Math.min(0.05, Math.max(0.0001, dtRaw));
   const b = s.ball;
-  if (s.phase === "decide") {
-    // A decision held across the half-time or full-time boundary still ends the period.
-    if (s.half === 1 && s.clock >= TIMING.halfClock) enterHalftime(s);
-    else if (s.clock >= TIMING.halfClock * 2) enterFulltime(s);
-    return;
-  }
+  if (s.actLockT > 0) s.actLockT = Math.max(0, s.actLockT - dt);
+  if (s.shotT < 10) s.shotT += dt;
 
   // Clock only runs while the ball is in play / restarting.
   if (s.phase === "play" || s.phase === "kickoff" || s.phase === "setpiece" || s.phase === "penalty") {
@@ -1892,16 +1963,15 @@ export function advance(s: MatchState, dtRaw: number): void {
     case "penalty": {
       const pen = s.penalty;
       if (!pen) return;
-      // AI penalty: keeper moves on the line, taker strikes after the settle pause.
+      // Keeper moves on the line. The AI taker strikes after the settle pause; the user's
+      // penalty waits for the drag, so the taker can pick his corner.
       const gk = keeperOf(s, (1 - pen.team) as 0 | 1);
-      const gdir = attackDir(pen.team);
       steer(gk, gk.x, clamp(b.z * 0.3, -1, 1), PLAY.gkSpeed, dt);
-      if (s.phaseT >= TIMING.penaltySettle) {
+      if (pen.team !== s.userTeam && s.phaseT >= TIMING.penaltySettle) {
         const aim = chooseAim(s, pen.taker, true);
         aim.penalty = true;
         kick(s, pen.taker, aim);
       }
-      void gdir;
       return;
     }
 
@@ -1912,8 +1982,9 @@ export function advance(s: MatchState, dtRaw: number): void {
   // ------------------------------ live play ------------------------------
   let owner = b.owner != null ? s.players[b.owner] : null;
 
-  // AI carrier decides when to release the ball.
-  if (owner && owner.team !== s.userTeam) {
+  // AI carrier decides when to release the ball. The user's carrier keeps dribbling until the
+  // user swipes, so play never stops waiting for an input. A keeper always plays it out.
+  if (owner && (owner.team !== s.userTeam || owner.isKeeper)) {
     owner.carryT += dt;
     const near = nearestOpponentInfo(s, owner);
     const limit = near.d < 1.5 ? owner.thinkT * 0.35 : owner.thinkT;
@@ -1927,6 +1998,29 @@ export function advance(s: MatchState, dtRaw: number): void {
   const ctx = buildContext(s);
   const oppHasBall = owner != null && owner.team !== s.userTeam;
   const ourBall = owner != null && owner.team === s.userTeam;
+
+  // Which red player the user is controlling: the carrier, or the man closest to the ball when
+  // defending (so the tackle drag and the on-pitch ring always have a target).
+  if (ourBall && owner) {
+    s.controlledId = owner.id;
+  } else if (oppHasBall) {
+    if (s.selectedDefender != null) s.controlledId = s.selectedDefender;
+    else {
+      let best = -1;
+      let bestD = Infinity;
+      for (const p of s.players) {
+        if (p.team !== s.userTeam || p.isKeeper) continue;
+        const d = hypot(p.x - b.x, p.z - b.z);
+        if (d < bestD) {
+          bestD = d;
+          best = p.id;
+        }
+      }
+      s.controlledId = best >= 0 ? best : null;
+    }
+  } else {
+    s.controlledId = null;
+  }
 
   // User tackle intent: the chosen defender sprints to intercept the carrier.
   if (s.userTackle) {
