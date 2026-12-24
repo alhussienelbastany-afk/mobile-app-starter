@@ -809,8 +809,15 @@ export function kick(s: MatchState, pid: number, aim: Aim): void {
   b.curveZ = kin.curveZ;
   b.curveT = kin.curveT;
   b.passTo = kin.passTo;
-  b.lockedTo = kin.passTo < 0 && kin.lockT > 0 ? pid : -1;
-  b.lockT = kin.lockT;
+  // Soft dribble: only the carrier runs onto it. Real kicks: a short no-touch window so the
+  // kicker cannot instantly re-collect the ball at his feet on the very next frame.
+  if (aim.hold) {
+    b.lockedTo = kin.lockT > 0 ? pid : -1;
+    b.lockT = kin.lockT;
+  } else {
+    b.lockedTo = -1;
+    b.lockT = 0.2;
+  }
   b.lastTouch = pid;
   b.lastTeam = p.team;
   b.prevX = b.x;
@@ -1501,6 +1508,8 @@ function tryPickups(s: MatchState): void {
   const b = s.ball;
   if (b.owner != null) return;
   if (s.phase !== "play" && s.phase !== "penalty") return;
+  // Just kicked or parried: the ball must travel before anyone can touch it again.
+  if (b.lockT > 0 && b.lockedTo < 0) return;
   // During a soft dribble touch only the runner can take it.
   if (b.lockedTo >= 0 && b.lockT > 0) {
     const p = s.players[b.lockedTo];
