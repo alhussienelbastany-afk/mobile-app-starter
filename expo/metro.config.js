@@ -6,11 +6,11 @@ const config = getDefaultConfig(__dirname);
 // 3D: self-contained binary glTF models and HDR environment maps ship as assets.
 config.resolver.assetExts.push("glb", "hdr");
 
-// three.js runs on WebGPU (components/three, added by the expo-3d skill's install script): every bare `three` import, addons included, gets the WebGPU build.
-// Resolved per import, not when Metro starts: an app can lack three, and Metro keeps running when three is installed.
+// three.js runs on WebGPU on native (react-native-webgpu); on the web build we keep the classic WebGL build,
+// which has WebGLRenderer and works in every browser and in the builder's preview.
 const resolveRequest = config.resolver.resolveRequest;
 config.resolver.resolveRequest = (context, moduleName, platform) =>
-  (resolveRequest ?? context.resolveRequest)(context, moduleName === "three" ? "three/webgpu" : moduleName, platform);
+  (resolveRequest ?? context.resolveRequest)(context, moduleName === "three" && platform !== "web" ? "three/webgpu" : moduleName, platform);
 
 // Lovable sandboxes set METRO_CACHE_ROOT to a disk that survives restarts;
 // unset (e.g. an exported project), Metro keeps its default tmpdir cache.

@@ -63,12 +63,9 @@
     "typescript": "~6.0.3"
   },
   "overrides": {
-    "@expo/fingerprint": {
-      "minimatch": "^11.0.8"
-    },
-    "css-select": {
-      "css-what": "^8.1.0"
-    }
+    "minimatch": "^11.0.8",
+    "css-what": "^8.1.0",
+    "domutils": "^4.1.0"
   },
   "expo": {
     "install": {
