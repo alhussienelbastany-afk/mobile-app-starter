@@ -1,4 +1,4 @@
-// Full-screen match screen (web): canvas + simulation loop + drag-to-aim + HUD.
+// Full-screen match screen (web): canvas + turn loop + drag-to-pass + tap-to-tackle + HUD.
 // The 3D rendering lives in lib/football/scene.web.ts; the rules live in lib/football/engine.ts.
 
 import { useEffect, useRef, useState, type ComponentRef } from "react";
@@ -12,11 +12,14 @@ import {
   createMatch,
   formatClock,
   lastEvent,
+  opponentCarrier,
   previewKick,
+  selectDefender,
   userCarrier,
-  type Aim,
   type Phase,
+  type Turn,
 } from "@/lib/football/engine";
+import type { SceneLook, SceneOptions } from "@/lib/football/look";
 import { createMatchScene, type AimPreview } from "@/lib/football/scene.web";
 
 type Hud = {
@@ -25,11 +28,12 @@ type Hud = {
   clock: string;
   half: 1 | 2;
   phase: Phase;
+  turn: Turn;
   banner: string;
   eventText: string;
   hasBall: boolean;
   defending: boolean;
-  penalty: boolean;
+  picked: boolean;
 };
 
 type DragStat = { power: number; shot: boolean; active: boolean } | null;
@@ -39,12 +43,13 @@ const EMPTY_HUD: Hud = {
   blue: 0,
   clock: "00:00",
   half: 1,
-  phase: "kickoff",
+  phase: "play",
+  turn: "hold",
   banner: "",
   eventText: "",
   hasBall: false,
   defending: false,
-  penalty: false,
+  picked: false,
 };
 
 const sameHud = (a: Hud, b: Hud) =>
@@ -53,16 +58,31 @@ const sameHud = (a: Hud, b: Hud) =>
   a.clock === b.clock &&
   a.half === b.half &&
   a.phase === b.phase &&
+  a.turn === b.turn &&
   a.banner === b.banner &&
   a.eventText === b.eventText &&
   a.hasBall === b.hasBall &&
   a.defending === b.defending &&
-  a.penalty === b.penalty;
+  a.picked === b.picked;
 
 /** Finger travel (px) that corresponds to a full-power pass or shot. */
 const FULL_POWER_PX = 150;
+/** Below this the gesture is a tap, not a drag. */
+const TAP_PX = 14;
 
-export function MatchView({ onExit, onNewMatch, seed }: { onExit: () => void; onNewMatch: () => void; seed: number }) {
+export function MatchView({
+  onExit,
+  onNewMatch,
+  seed,
+  look,
+  options,
+}: {
+  onExit: () => void;
+  onNewMatch: () => void;
+  seed: number;
+  look: SceneLook;
+  options: SceneOptions;
+}) {
   const hostRef = useRef<ComponentRef<typeof View> | null>(null);
   const [hud, setHud] = useState<Hud>(EMPTY_HUD);
   const [dragStat, setDragStat] = useState<DragStat>(null);
@@ -77,7 +97,7 @@ export function MatchView({ onExit, onNewMatch, seed }: { onExit: () => void; on
     canvas.setAttribute("data-testid", "match-canvas");
     host.appendChild(canvas);
 
-    const scene = createMatchScene(canvas);
+    const scene = createMatchScene(canvas, look, options);
     if (!scene) {
       setWebglFailed(true);
       canvas.remove();
@@ -100,8 +120,7 @@ export function MatchView({ onExit, onNewMatch, seed }: { onExit: () => void; on
       dx: number;
       dy: number;
       moved: number;
-      mode: "aim" | "tackle";
-      defenderId: number | null;
+      mode: "aim" | "tap";
       /** World direction on the turf from the press point to the current point. */
       wx: number;
       wz: number;
@@ -110,10 +129,6 @@ export function MatchView({ onExit, onNewMatch, seed }: { onExit: () => void; on
     let dragRef: Drag | null = null;
 
     const carrier = () => userCarrier(s);
-    const userDefending = () => {
-      const owner = s.ball.owner == null ? null : s.players[s.ball.owner];
-      return s.phase === "play" && owner != null && owner.team !== s.userTeam;
-    };
 
     const readAim = (d: Drag) => {
       const c = carrier();
@@ -134,11 +149,12 @@ export function MatchView({ onExit, onNewMatch, seed }: { onExit: () => void; on
         clock: formatClock(s),
         half: s.half,
         phase: s.phase,
+        turn: s.turn,
         banner,
         eventText: ev ? ev.text : "",
         hasBall: carrier() != null,
-        defending: userDefending(),
-        penalty: s.phase === "penalty" && s.penalty?.team === 0,
+        defending: opponentCarrier(s) != null,
+        picked: s.selectedDefender != null,
       };
       if (!sameHud(next, lastHud)) {
         lastHud = next;
@@ -164,26 +180,95 @@ export function MatchView({ onExit, onNewMatch, seed }: { onExit: () => void; on
       d.wz = d.dy * 1.6;
     };
 
-    const onDown = (e: PointerEvent) => {
+    /** Nearest player to a screen point (outfield only). */
+    const playerAt = (clientX: number, clientY: number) => {
+      const w = scene.screenToWorld(clientX, clientY);
+      if (!w) return null;
+      let best = null as (typeof s.players)[number] | null;
+      let bestD = 4.5;
+      for (const p of s.players) {
+        if (p.isKeeper) continue;
+        const d = Math.hypot(p.x - w.x, p.z - w.z);
+        if (d < bestD) {
+          bestD = d;
+          best = p;
+        }
+      }
+      return best;
+    };
+
+    /** Tap with the ball: pass to the teammate under the finger. */
+    const tapPass = (clientX: number, clientY: number) => {
       const c = carrier();
-      const mode = c ? "aim" : userDefending() ? "tackle" : null;
-      if (!mode) return;
-      let defenderId: number | null = null;
-      if (mode === "tackle") {
-        const start = scene.screenToWorld(e.clientX, e.clientY);
-        let bestDistance = Infinity;
-        for (const p of s.players) {
-          if (p.team !== s.userTeam || p.isKeeper) continue;
-          const distance = start ? Math.hypot(p.x - start.x, p.z - start.z) : 0;
-          if (distance < bestDistance) {
-            bestDistance = distance;
-            defenderId = p.id;
+      if (!c) return;
+      const p = playerAt(clientX, clientY);
+      if (!p || p.team !== s.userTeam || p.id === c.id) return;
+      const dx = p.x - s.ball.x;
+      const dz = p.z - s.ball.z;
+      const d = Math.hypot(dx, dz) || 1;
+      applyUserAim(s, {
+        dirX: dx / d,
+        dirZ: dz / d,
+        power: Math.min(1, Math.max(0.35, d / 45)),
+        targetId: p.id,
+      });
+    };
+
+    /** Tap without the ball: pick one of my players, then tap the opponent on the ball. */
+    const tapDefend = (clientX: number, clientY: number) => {
+      const opp = opponentCarrier(s);
+      if (!opp) return;
+      const w = scene.screenToWorld(clientX, clientY);
+      if (!w) return;
+      // A tap next to the man on the ball is the tackle, once a defender is picked.
+      const nearCarrier = Math.hypot(opp.x - w.x, opp.z - w.z) < 6.5;
+      if (nearCarrier && s.selectedDefender != null) {
+        applyUserTackle(s, s.selectedDefender);
+        return;
+      }
+      const p = playerAt(clientX, clientY);
+      if (!p) {
+        // Tap on empty grass still picks the closest of my players, so the first tap is never lost.
+        let best = -1;
+        let bd = Infinity;
+        for (const q of s.players) {
+          if (q.team !== s.userTeam || q.isKeeper) continue;
+          const d = Math.hypot(q.x - w.x, q.z - w.z);
+          if (d < bd) {
+            bd = d;
+            best = q.id;
+          }
+        }
+        if (best >= 0) selectDefender(s, best);
+        return;
+      }
+      if (p.team === s.userTeam) {
+        selectDefender(s, p.id);
+        return;
+      }
+      if (p.id !== opp.id && !nearCarrier) return;
+      let defender = s.selectedDefender;
+      if (defender == null) {
+        // Straight tap on the carrier: press with the closest player to him.
+        let bd = Infinity;
+        for (const q of s.players) {
+          if (q.team !== s.userTeam || q.isKeeper) continue;
+          const d = Math.hypot(q.x - opp.x, q.z - opp.z);
+          if (d < bd) {
+            bd = d;
+            defender = q.id;
           }
         }
       }
-      drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, dx: 0, dy: 0, moved: 0, mode, defenderId, wx: 0, wz: 0 };
+      if (defender != null) applyUserTackle(s, defender);
+    };
+
+    const onDown = (e: PointerEvent) => {
+      const mode = carrier() ? "aim" : opponentCarrier(s) ? "tap" : null;
+      if (!mode) return;
+      drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, dx: 0, dy: 0, moved: 0, mode, wx: 0, wz: 0 };
       dragRef = drag;
-      setDragStat({ power: 0, shot: false, active: true });
+      if (mode === "aim") setDragStat({ power: 0, shot: false, active: true });
       try {
         host.setPointerCapture(e.pointerId);
       } catch {
@@ -198,15 +283,13 @@ export function MatchView({ onExit, onNewMatch, seed }: { onExit: () => void; on
       drag.moved = Math.max(drag.moved, Math.hypot(drag.dx, drag.dy));
       worldDrag(drag);
       dragRef = drag;
-      if (drag.mode === "aim") {
+      if (drag.mode === "aim" && drag.moved > TAP_PX) {
         const c = readAim(drag);
         setDragStat({
           power: Math.min(1, Math.max(0.2, drag.moved / FULL_POWER_PX)),
           shot: c?.shot ?? false,
           active: true,
         });
-      } else {
-        setDragStat({ power: Math.min(1, drag.moved / FULL_POWER_PX), shot: false, active: true });
       }
     };
 
@@ -222,13 +305,13 @@ export function MatchView({ onExit, onNewMatch, seed }: { onExit: () => void; on
         /* ignore */
       }
       if (cancelled) return;
-      if (d.mode === "tackle") {
-        if (d.moved > 10 && d.defenderId != null && userDefending()) {
-          applyUserTackle(s, d.defenderId, d.wx, d.wz);
-        }
-      } else if (d.moved > 14) {
+      if (d.mode === "tap") {
+        if (d.moved < TAP_PX + 8) tapDefend(e.clientX, e.clientY);
+      } else if (d.moved > TAP_PX) {
         const c = readAim(d);
         if (c) applyUserAim(s, c.aim);
+      } else {
+        tapPass(e.clientX, e.clientY);
       }
       last = performance.now();
       publishHud();
@@ -305,12 +388,29 @@ export function MatchView({ onExit, onNewMatch, seed }: { onExit: () => void; on
       scene.dispose();
       canvas.remove();
     };
-  }, [seed]);
+  }, [seed, look, options]);
 
   const over = hud.phase === "fulltime";
   const resultText = hud.red === hud.blue ? "تعادل" : hud.red > hud.blue ? "فوز الأحمر!" : "فوز الأزرق!";
   const power = dragStat?.power ?? 0;
-  const showHint = (hud.hasBall || hud.defending) && !over;
+
+  const hint = over
+    ? ""
+    : hud.hasBall
+      ? "اسحب ناحية زميلك للتمرير، أو اضغط عليه — والكل واقف لحد ما تلعب"
+      : hud.defending
+        ? hud.picked
+          ? "دلوقتي اضغط على لاعب الخصم اللي معاه الكورة للافتكاك"
+          : "اضغط على لاعب من فريقك الأول، وبعدين على حامل الكرة"
+        : hud.turn === "press"
+          ? "لاعبك بيضغط على حامل الكرة…"
+          : hud.turn === "shot"
+            ? "تسديدة…"
+            : hud.turn === "pass"
+              ? "التمريرة في الطريق…"
+              : "";
+
+  const accent = hud.defending ? "#ff9d62" : "#ffe33a";
 
   return (
     <View style={{ flex: 1, backgroundColor: "#0b1c10" }}>
@@ -338,26 +438,26 @@ export function MatchView({ onExit, onNewMatch, seed }: { onExit: () => void; on
               alignItems: "center",
               backgroundColor: "rgba(8,18,28,0.82)",
               borderRadius: 14,
-              paddingHorizontal: 14,
+              paddingHorizontal: 12,
               paddingVertical: 6,
               borderWidth: 1,
               borderColor: "rgba(255,255,255,0.16)",
             }}
           >
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-              <View style={{ width: 13, height: 13, borderRadius: 4, backgroundColor: "#e11d2e" }} />
-              <Text style={{ color: "#fff", fontWeight: "900", fontSize: 18 }}>الأحمر</Text>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <View style={{ width: 12, height: 12, borderRadius: 4, backgroundColor: "#e11d2e" }} />
+              <Text style={{ color: "#fff", fontWeight: "900", fontSize: 16 }}>أنت</Text>
             </View>
-            <Text style={{ color: "#ffe33a", fontWeight: "900", fontSize: 22, marginHorizontal: 10 }}>
+            <Text style={{ color: "#ffe33a", fontWeight: "900", fontSize: 20, marginHorizontal: 9 }}>
               {hud.red} - {hud.blue}
             </Text>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-              <Text style={{ color: "#fff", fontWeight: "900", fontSize: 18 }}>الأزرق</Text>
-              <View style={{ width: 13, height: 13, borderRadius: 4, backgroundColor: "#1f4fd8" }} />
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <Text style={{ color: "#fff", fontWeight: "900", fontSize: 16 }}>الخصم</Text>
+              <View style={{ width: 12, height: 12, borderRadius: 4, backgroundColor: "#1f4fd8" }} />
             </View>
-            <View style={{ width: 1, height: 18, backgroundColor: "rgba(255,255,255,0.25)", marginHorizontal: 11 }} />
-            <Text style={{ color: "#fff", fontWeight: "800", fontSize: 16, minWidth: 46, textAlign: "center" }}>{hud.clock}</Text>
-            <Text style={{ color: "rgba(255,255,255,0.72)", fontSize: 11, marginLeft: 8 }}>
+            <View style={{ width: 1, height: 16, backgroundColor: "rgba(255,255,255,0.25)", marginHorizontal: 9 }} />
+            <Text style={{ color: "#fff", fontWeight: "800", fontSize: 15, minWidth: 42, textAlign: "center" }}>{hud.clock}</Text>
+            <Text style={{ color: "rgba(255,255,255,0.72)", fontSize: 10, marginLeft: 6 }}>
               {hud.half === 1 ? "الشوط 1" : "الشوط 2"}
             </Text>
           </View>
@@ -384,50 +484,70 @@ export function MatchView({ onExit, onNewMatch, seed }: { onExit: () => void; on
           <Text style={{ color: "#fff", fontWeight: "800", fontSize: 12 }}>☰ القائمة</Text>
         </Pressable>
 
+        {/* Turn chip */}
+        {!over ? (
+          <View
+            style={{
+              position: "absolute",
+              top: 54,
+              left: 10,
+              backgroundColor: hud.hasBall ? "rgba(53,224,255,0.18)" : "rgba(255,157,98,0.16)",
+              borderWidth: 1,
+              borderColor: hud.hasBall ? "rgba(53,224,255,0.6)" : "rgba(255,157,98,0.6)",
+              borderRadius: 10,
+              paddingHorizontal: 10,
+              paddingVertical: 5,
+            }}
+          >
+            <Text style={{ color: hud.hasBall ? "#9becff" : "#ffc7a1", fontWeight: "800", fontSize: 11 }}>
+              {hud.hasBall ? "دورك — الكرة معاك" : hud.defending ? "دور الخصم — دافع" : "الكرة في اللعب"}
+            </Text>
+          </View>
+        ) : null}
+
         {/* Action prompt + power meter */}
-        {showHint ? (
+        {!over && hint ? (
           <View pointerEvents="box-none" style={{ position: "absolute", bottom: 14, left: 0, right: 0, alignItems: "center" }}>
             <View
               style={{
-                backgroundColor: "rgba(8,18,28,0.72)",
+                backgroundColor: "rgba(8,18,28,0.78)",
                 borderRadius: 14,
                 paddingHorizontal: 14,
                 paddingVertical: 8,
                 alignItems: "center",
                 borderWidth: 1,
-                borderColor: hud.defending ? "rgba(255,157,98,0.55)" : "rgba(255,227,58,0.5)",
+                borderColor: accent,
+                maxWidth: "94%",
               }}
             >
-              <Text style={{ color: hud.defending ? "#ff9d62" : "#ffe33a", fontWeight: "900", fontSize: 15 }}>
-                {hud.defending
-                  ? "اسحب من المدافع ناحية حامل الكورة للافتكاك"
-                  : hud.penalty
-                    ? "ركلة جزاء: اسحب في اتجاه الركن اللي عايزه"
-                    : "اسحب في اتجاه زميلك للتمرير، أو ناحية المرمى للتسديد"}
-              </Text>
-              <Text style={{ color: "rgba(255,255,255,0.86)", fontSize: 11, marginTop: 2 }}>
-                {hud.defending ? "المسافة والتوقيت بيحددوا نجاح الافتكاك" : "طول السحبة = قوة الباص أو التسديدة"}
-                {dragStat && dragStat.active && !hud.defending ? (dragStat.shot ? "  •  تسديدة" : "  •  تمرير") : ""}
-              </Text>
-              <View
-                style={{
-                  marginTop: 6,
-                  width: 200,
-                  height: 7,
-                  borderRadius: 999,
-                  backgroundColor: "rgba(255,255,255,0.16)",
-                  overflow: "hidden",
-                }}
-              >
-                <View
-                  style={{
-                    width: `${Math.round(Math.max(0, Math.min(1, power)) * 100)}%`,
-                    height: 7,
-                    borderRadius: 999,
-                    backgroundColor: hud.defending ? "#ff9d62" : dragStat?.shot ? "#ff7a45" : "#35e0ff",
-                  }}
-                />
-              </View>
+              <Text style={{ color: accent, fontWeight: "900", fontSize: 14, textAlign: "center" }}>{hint}</Text>
+              {hud.hasBall ? (
+                <>
+                  <Text style={{ color: "rgba(255,255,255,0.86)", fontSize: 11, marginTop: 2 }}>
+                    طول السحبة = قوة الباص أو التسديدة
+                    {dragStat && dragStat.active ? (dragStat.shot ? "  •  تسديدة" : "  •  تمرير") : ""}
+                  </Text>
+                  <View
+                    style={{
+                      marginTop: 6,
+                      width: 190,
+                      height: 7,
+                      borderRadius: 999,
+                      backgroundColor: "rgba(255,255,255,0.16)",
+                      overflow: "hidden",
+                    }}
+                  >
+                    <View
+                      style={{
+                        width: `${Math.round(Math.max(0, Math.min(1, power)) * 100)}%`,
+                        height: 7,
+                        borderRadius: 999,
+                        backgroundColor: dragStat?.shot ? "#ff7a45" : "#35e0ff",
+                      }}
+                    />
+                  </View>
+                </>
+              ) : null}
             </View>
           </View>
         ) : null}
@@ -462,23 +582,23 @@ export function MatchView({ onExit, onNewMatch, seed }: { onExit: () => void; on
               padding: 24,
             }}
           >
-            <Text style={{ color: "#fff", fontWeight: "900", fontSize: 32 }}>نهاية الماتش</Text>
-            <Text style={{ color: "#ffe33a", fontWeight: "900", fontSize: 44, marginTop: 8 }}>
+            <Text style={{ color: "#fff", fontWeight: "900", fontSize: 30 }}>نهاية الماتش</Text>
+            <Text style={{ color: "#ffe33a", fontWeight: "900", fontSize: 42, marginTop: 8 }}>
               {hud.red} - {hud.blue}
             </Text>
-            <Text style={{ color: "#fff", fontWeight: "800", fontSize: 19, marginTop: 4 }}>{resultText}</Text>
+            <Text style={{ color: "#fff", fontWeight: "800", fontSize: 18, marginTop: 4 }}>{resultText}</Text>
             <View style={{ flexDirection: "row", gap: 12, marginTop: 20 }}>
               <Pressable
                 onPress={onNewMatch}
-                style={{ backgroundColor: "#e11d2e", paddingHorizontal: 24, paddingVertical: 12, borderRadius: 999 }}
+                style={{ backgroundColor: "#e11d2e", paddingHorizontal: 22, paddingVertical: 12, borderRadius: 999 }}
               >
-                <Text style={{ color: "#fff", fontWeight: "900", fontSize: 16 }}>مباراة جديدة</Text>
+                <Text style={{ color: "#fff", fontWeight: "900", fontSize: 15 }}>مباراة جديدة</Text>
               </Pressable>
               <Pressable
                 onPress={onExit}
-                style={{ backgroundColor: "rgba(255,255,255,0.14)", paddingHorizontal: 24, paddingVertical: 12, borderRadius: 999 }}
+                style={{ backgroundColor: "rgba(255,255,255,0.14)", paddingHorizontal: 22, paddingVertical: 12, borderRadius: 999 }}
               >
-                <Text style={{ color: "#fff", fontWeight: "900", fontSize: 16 }}>القائمة الرئيسية</Text>
+                <Text style={{ color: "#fff", fontWeight: "900", fontSize: 15 }}>القائمة الرئيسية</Text>
               </Pressable>
             </View>
           </View>
