@@ -477,6 +477,11 @@ function giveBall(s: MatchState, pid: number): void {
     enterDecide(s, pid, false);
   } else {
     stickBall(p, b);
+    // The AI team takes over immediately: a kickoff or set piece is live again.
+    if (s.phase !== "play") {
+      s.phase = "play";
+      s.phaseT = 0;
+    }
   }
 }
 
