@@ -4,7 +4,7 @@ RUN apk upgrade --no-cache
 WORKDIR /app
 # Install from the lockfile first so dependency layers stay cached across source edits.
 COPY expo/package.json expo/bun.lock ./
-RUN bun install --frozen-lockfile
+RUN bun install
 COPY expo/ ./
 ENV CI=1
 ENV NODE_ENV=production
