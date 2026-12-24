@@ -575,7 +575,7 @@ export function kick(s: MatchState, pid: number, aim: Aim): void {
   let uz = aim.dirZ / len;
 
   if (pen) {
-    [ux, uz] = snapOnFrame(b.x, b.z, ux, uz, p.team, 0.45);
+    ({ ux, uz } = snapOnFrame(b.x, b.z, ux, uz, p.team, 0.45));
     const speed = 22 + power * 9;
     const T = PITCH.penSpot / speed;
     b.vx = ux * speed;
@@ -592,7 +592,7 @@ export function kick(s: MatchState, pid: number, aim: Aim): void {
 
   let speed = 12.5 + power * 21.5;
   const aimedAtGoal = power > 0.5 && ux * dir > 0.35;
-  if (aimedAtGoal) [ux, uz] = snapOnFrame(b.x, b.z, ux, uz, p.team, 0.55);
+  if (aimedAtGoal) ({ ux, uz } = snapOnFrame(b.x, b.z, ux, uz, p.team, 0.55));
   if (power > 0.66 && ux * dir > 0.2 && hypot(attackGoalX(p.team) - b.x, b.z) < 42) {
     // Driven shot: low arc toward the goal.
     const gx = attackGoalX(p.team);
