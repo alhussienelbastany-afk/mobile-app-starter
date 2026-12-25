@@ -6,6 +6,7 @@ import {
   applyUserTackle,
   createMatch,
   opponentCarrier,
+  PITCH,
   selectDefender,
   TIMING,
   userCarrier,
@@ -127,6 +128,66 @@ describe("turn based play", () => {
     }
     expect(kicked).toBe(true);
     expect(s.ball.owner).not.toBe(blue.id);
+  });
+
+  test("the drawn line can end anywhere — the corner included", () => {
+    const s = createMatch(31);
+    const c = userCarrier(s)!;
+    // Clear the lane: this test is about the drawn line, not about a defender cutting it out.
+    for (const q of s.players) {
+      if (q.team !== 1) continue;
+      q.x = -44;
+      q.z = q.z >= 0 ? 20 : -20;
+    }
+    const cornerX = PITCH.halfL - 3;
+    const cornerZ = PITCH.halfW - 4;
+    const ok = applyUserAim(s, {
+      dirX: 0.9,
+      dirZ: 0.4,
+      power: 0.6,
+      targetId: null,
+      shot: false,
+      point: { x: cornerX, z: cornerZ },
+    });
+    expect(ok).toBe(true);
+    expect(s.turn).toBe("move");
+    // The ball is played exactly to the point under the finger, nobody standing there.
+    expect(s.flight).not.toBeNull();
+    expect(s.flight!.toX).toBeCloseTo(cornerX, 5);
+    expect(s.flight!.toZ).toBeCloseTo(cornerZ, 5);
+    expect(s.flight!.receiver).toBeGreaterThanOrEqual(-1);
+
+    run(s, 2.7);
+    expect(Math.hypot(s.ball.x - cornerX, s.ball.z - cornerZ)).toBeLessThan(5);
+  });
+
+  test("runs are role-shaped: defenders hold back, the attack spreads to the flanks", () => {
+    const s = createMatch(33);
+    const carrier = userCarrier(s)!;
+    // Pass to a midfielder so both forwards get their own channel run.
+    const mate = s.players.find((p) => p.team === 0 && p.role === "MF" && p.id !== carrier.id)!;
+    applyUserAim(s, { dirX: mate.x - s.ball.x, dirZ: mate.z - s.ball.z, power: 0.5, targetId: mate.id });
+    const runs = s.runs!;
+    const landing = s.flight!.toX;
+
+    // The back line of the team in possession never pushes past the ball.
+    const backs = s.players.filter((p) => p.team === 0 && p.role === "DF");
+    expect(backs.length).toBe(4);
+    for (const p of backs) expect(runs[p.id].x).toBeLessThan(landing);
+
+    // The two forwards split wide to opposite flanks instead of queueing up front.
+    const fw = s.players.filter((p) => p.team === 0 && p.role === "FW");
+    expect(fw.length).toBe(2);
+    expect(Math.abs(runs[fw[0].id].z)).toBeGreaterThan(18);
+    expect(Math.abs(runs[fw[1].id].z)).toBeGreaterThan(18);
+    expect(Math.sign(runs[fw[0].id].z)).not.toBe(Math.sign(runs[fw[1].id].z));
+
+    // The defending team drops men between the ball and their own goal (team 1 defends +x).
+    const theirGoal = PITCH.halfL;
+    for (const p of s.players.filter((q) => q.team === 1 && q.role === "DF")) {
+      expect(runs[p.id].x).toBeGreaterThan(landing);
+      expect(runs[p.id].x).toBeLessThan(theirGoal);
+    }
   });
 
   test("an opponent standing in the lane cuts the pass out", () => {

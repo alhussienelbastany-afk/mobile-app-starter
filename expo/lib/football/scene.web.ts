@@ -34,11 +34,13 @@ const GK_KITS = [
 ];
 const SKINS = SKIN_TONES;
 const HAIRS = HAIR_TONES;
+// Muted, mixed clothing instead of confetti: a real crowd reads as a textured mass of dark tones
+// with a few club colours showing through.
 const CROWD_COLORS = [
-  0xe11d2e, 0xffffff, 0x1f4fd8, 0xf5b400, 0xf97316, 0x8b5cf6, 0x10b981, 0x38bdf8, 0xec4899, 0x1f2937,
-  0xf43f5e, 0xbfdbfe, 0xe11d2e, 0x1f4fd8, 0xffffff,
+  0x2a3340, 0x39424f, 0x1f2833, 0x4b5563, 0x6b7280, 0x8b93a1, 0xa8b0bd, 0x9f2f3a, 0x2c4a86, 0x3f6b4a,
+  0xd8d2c4, 0x22282f, 0x475569, 0x7c2d38, 0x1e3a5f,
 ];
-const AD_COLORS = [0xe11d2e, 0xf5b400, 0x1f4fd8, 0xffffff, 0x0e7c3a, 0x14213d, 0xff6b2c, 0x36c9f5];
+const AD_COLORS = [0x9f1f2e, 0xb98a12, 0x1b3f7a, 0xd7dbe0, 0x145c34, 0x121c2b, 0xb24a1c, 0x1f7f96];
 
 export function createMatchScene(
   canvas: HTMLCanvasElement,
@@ -53,6 +55,11 @@ export function createMatchScene(
     return null;
   }
   renderer.setPixelRatio(Math.min(2, (typeof window !== "undefined" && window.devicePixelRatio) || 1));
+  // Filmic tone mapping + sRGB output: the flat, washed-out colours were the main reason the
+  // pitch looked cheap. This gives the grass, kits and stands real depth.
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.06;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(48, 16 / 9, 0.5, 600);
@@ -139,13 +146,13 @@ export function createMatchScene(
     for (let i = 0; i < bands; i += 1) {
       const grad = g.createLinearGradient(i * bw, 0, (i + 1) * bw, 0);
       if (i % 2 === 0) {
-        grad.addColorStop(0, "#3c9a41");
-        grad.addColorStop(0.5, "#45a84a");
-        grad.addColorStop(1, "#3c9a41");
+        grad.addColorStop(0, "#2f8236");
+        grad.addColorStop(0.5, "#3a9440");
+        grad.addColorStop(1, "#2f8236");
       } else {
-        grad.addColorStop(0, "#2f8537");
-        grad.addColorStop(0.5, "#368f3d");
-        grad.addColorStop(1, "#2f8537");
+        grad.addColorStop(0, "#24692b");
+        grad.addColorStop(0.5, "#2c7733");
+        grad.addColorStop(1, "#24692b");
       }
       g.fillStyle = grad;
       g.fillRect(i * bw, 0, bw + 1, SH);
@@ -277,8 +284,9 @@ export function createMatchScene(
   const seatDepth = 0.74;
   const rowRise = 0.56;
   const rows = 14;
-  const concreteA = mat(0x2b4a72, 0.9);
-  const concreteB = mat(0x25416a, 0.9);
+  // Dark slate stands: the pitch is the only saturated thing in frame.
+  const concreteA = mat(0x1b2430, 0.94);
+  const concreteB = mat(0x161e28, 0.94);
   const crowdPos: { x: number; y: number; z: number; rot: number }[] = [];
 
   const buildStand = (axis: "x" | "z", sign: 1 | -1, length: number, start: number, edge: number) => {
@@ -623,8 +631,12 @@ export function createMatchScene(
     body: THREE.Group;
     legL: THREE.Group;
     legR: THREE.Group;
+    kneeL: THREE.Group;
+    kneeR: THREE.Group;
     armL: THREE.Group;
     armR: THREE.Group;
+    elbowL: THREE.Group;
+    elbowR: THREE.Group;
     head: THREE.Group;
     shadow: THREE.Mesh;
     rx: number;
@@ -670,32 +682,38 @@ export function createMatchScene(
     const hair = part(G.hair, hairMat, -0.008, 0.075, 0, head);
     hair.rotation.z = 0.1;
 
-    // legs (pivot at the hip, swing around z)
+    // legs: hip pivot with a knee below it, so the shin folds on the back swing like a real stride
     const makeLeg = (z: number) => {
-      const leg = new THREE.Group();
-      leg.position.set(0, 0.93, z);
-      body.add(leg);
-      const short = part(G.shortsLeg, shortsMat, 0, -0.05, 0, leg);
+      const hip = new THREE.Group();
+      hip.position.set(0, 0.93, z);
+      body.add(hip);
+      const short = part(G.shortsLeg, shortsMat, 0, -0.05, 0, hip);
       short.scale.set(1, 1, 0.9);
-      part(G.thigh, skinMat, 0, -0.26, 0, leg);
-      part(G.knee, skinMat, 0, -0.45, 0, leg);
-      part(G.shin, socksMat, 0, -0.6, 0, leg);
-      part(G.boot, bootMat, 0.055, -0.85, 0, leg);
-      return leg;
+      part(G.thigh, skinMat, 0, -0.24, 0, hip);
+      const knee = new THREE.Group();
+      knee.position.set(0, -0.44, 0);
+      hip.add(knee);
+      part(G.knee, skinMat, 0, 0.02, 0, knee);
+      part(G.shin, socksMat, 0, -0.16, 0, knee);
+      part(G.boot, bootMat, 0.055, -0.42, 0, knee);
+      return { hip, knee };
     };
     const legL = makeLeg(0.115);
     const legR = makeLeg(-0.115);
 
-    // arms (pivot at the shoulder)
+    // arms: shoulder pivot with an elbow, so the forearms swing and bend while running
     const makeArm = (z: number) => {
-      const arm = new THREE.Group();
-      arm.position.set(0, 1.38, z);
-      body.add(arm);
-      part(G.sleeve, shirtMat, 0, -0.07, 0, arm);
-      part(G.upperArm, skinMat, 0, -0.22, 0, arm);
-      part(G.foreArm, skinMat, 0, -0.4, 0, arm);
-      part(G.hand, isKeeper ? mat(0xf1f1f1, 0.6) : skinMat, 0, -0.52, 0, arm);
-      return arm;
+      const shoulder = new THREE.Group();
+      shoulder.position.set(0, 1.38, z);
+      body.add(shoulder);
+      part(G.sleeve, shirtMat, 0, -0.07, 0, shoulder);
+      part(G.upperArm, skinMat, 0, -0.2, 0, shoulder);
+      const elbow = new THREE.Group();
+      elbow.position.set(0, -0.32, 0);
+      shoulder.add(elbow);
+      part(G.foreArm, skinMat, 0, -0.1, 0, elbow);
+      part(G.hand, isKeeper ? mat(0xf1f1f1, 0.6) : skinMat, 0, -0.22, 0, elbow);
+      return { shoulder, elbow };
     };
     const armL = makeArm(0.255);
     const armR = makeArm(-0.255);
@@ -709,7 +727,25 @@ export function createMatchScene(
     shadow.renderOrder = 1;
     scene.add(shadow);
 
-    return { root, body, legL, legR, armL, armR, head, shadow, rx: 0, rz: 0, phase: 0, idle: 0, spd: 0 };
+    return {
+      root,
+      body,
+      legL: legL.hip,
+      kneeL: legL.knee,
+      legR: legR.hip,
+      kneeR: legR.knee,
+      armL: armL.shoulder,
+      elbowL: armL.elbow,
+      armR: armR.shoulder,
+      elbowR: armR.elbow,
+      head,
+      shadow,
+      rx: 0,
+      rz: 0,
+      phase: 0,
+      idle: 0,
+      spd: 0,
+    };
   };
 
   // Selection ring + arrow above the player who has the ball (time is frozen while it shows)
@@ -879,11 +915,18 @@ export function createMatchScene(
 
     // stride frequency rises with speed
     rig.phase += dt * (running ? 4.2 + speed * 1.05 : 0);
-    const swing = running ? Math.sin(rig.phase) * Math.min(1, 0.35 + intensity) * 0.95 : 0;
+    const stride = Math.min(1, 0.35 + intensity);
+    const swing = running ? Math.sin(rig.phase) * stride * 0.95 : 0;
     rig.legL.rotation.z = swing;
     rig.legR.rotation.z = -swing;
-    rig.armL.rotation.z = -swing * 0.78;
-    rig.armR.rotation.z = swing * 0.78;
+    // The knee folds on the back swing and drives through on the way forward — that hinge is
+    // what makes a stride read as running instead of scissoring.
+    rig.kneeL.rotation.z = -0.06 - Math.max(0, -Math.sin(rig.phase)) * stride * 1.2;
+    rig.kneeR.rotation.z = -0.06 - Math.max(0, Math.sin(rig.phase)) * stride * 1.2;
+    rig.armL.rotation.z = -swing * 0.7;
+    rig.armR.rotation.z = swing * 0.7;
+    rig.elbowL.rotation.z = 0.28 + Math.max(0, swing) * 0.9;
+    rig.elbowR.rotation.z = 0.28 + Math.max(0, -swing) * 0.9;
 
     // small arm counter-swing outwards + torso bob
     const bob = running ? Math.abs(Math.sin(rig.phase)) * 0.05 * Math.min(1, intensity + 0.3) : Math.sin(time * 2.1 + rig.idle) * 0.012;

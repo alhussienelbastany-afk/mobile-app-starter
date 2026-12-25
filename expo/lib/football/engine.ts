@@ -47,7 +47,7 @@ export const PLAY = {
   /** How close a receiver has to be to the ball to control it. */
   controlR: 1.7,
   /** Radius in which an opponent standing in the lane cuts the pass out. */
-  interceptR: 1.3,
+  interceptR: 1.95,
   /** Distance at which a pressing defender commits the tackle. */
   pressR: 1.55,
   tackleChance: 0.7,
@@ -225,6 +225,10 @@ export type Aim = {
   power: number;
   /** Teammate to pass to, or null to kick the ball at goal / into space. */
   targetId: number | null;
+  /** Where the drawn line ends: the ball is played to that point, teammate or not. */
+  point?: { x: number; z: number };
+  /** True for a shot at goal, false for a pass into space. */
+  shot?: boolean;
   penalty?: boolean;
   /** Only dribble with the ball (kept for API compatibility). */
   hold?: boolean;
@@ -560,8 +564,27 @@ function startPass(s: MatchState, passerId: number, targetId: number, power: num
   const lead = clamp(dist * (0.06 + power * 0.1), 1, 6);
   const toX = clamp(q.x + ux * lead, -PITCH.halfL + 1.2, PITCH.halfL - 1.2);
   const toZ = clamp(q.z + uz * lead, -PITCH.halfW + 1.2, PITCH.halfW - 1.2);
+  startPassToPoint(s, passerId, targetId, toX, toZ, power);
+}
+
+/**
+ * Plays the ball to any point on the pitch: the line the user drew. `targetId` is the teammate
+ * meant to run onto it (-1 when the line ends in empty grass nobody is close to).
+ */
+function startPassToPoint(
+  s: MatchState,
+  passerId: number,
+  targetId: number,
+  toX: number,
+  toZ: number,
+  power: number,
+): void {
+  const passer = s.players[passerId];
+  if (!passer) return;
+  const b = s.ball;
   const d2 = hypot(toX - b.x, toZ - b.z) || 1;
-  const T = clamp(d2 / 22, 0.5, 1.8);
+  // A longer ball hangs a little longer, but never so long that the turn loses its shape.
+  const T = clamp(d2 / 20, 0.45, 2.8);
 
   for (const p of s.players) {
     p.vx = 0;
@@ -591,9 +614,31 @@ function startPass(s: MatchState, passerId: number, targetId: number, power: num
   b.lastTeam = passer.team;
   passer.act = 1;
   passer.actT = 0.34;
-  passer.yaw = Math.atan2(dz, dx);
+  passer.yaw = Math.atan2(toZ - b.z, toX - b.x);
   s.controlledId = null;
   s.selectedDefender = null;
+}
+
+/**
+ * Free kick into space: the ball rolls to exactly where the drawn line ended — the corner, the
+ * flank, behind the defence — and whoever of the passer's team is nearest chases it down.
+ */
+export function startSpacePass(s: MatchState, passerId: number, x: number, z: number, power: number): void {
+  const passer = s.players[passerId];
+  if (!passer) return;
+  const toX = clamp(x, -PITCH.halfL + 1.2, PITCH.halfL - 1.2);
+  const toZ = clamp(z, -PITCH.halfW + 1.2, PITCH.halfW - 1.2);
+  let receiver = -1;
+  let bestD = 10;
+  for (const q of s.players) {
+    if (q.team !== passer.team || q.id === passerId || q.isKeeper) continue;
+    const d = hypot(q.x - toX, q.z - toZ);
+    if (d < bestD) {
+      bestD = d;
+      receiver = q.id;
+    }
+  }
+  startPassToPoint(s, passerId, receiver, toX, toZ, power);
 }
 
 /** Starts a shot (or a long clearance into space when the drag does not point at the goal). */
@@ -795,10 +840,14 @@ export function applyUserAim(s: MatchState, aim: Aim): boolean {
   if (owner == null) return false;
   const p = s.players[owner];
   if (p.team !== s.userTeam) return false;
+  const power = clamp(aim.power, 0.15, 1);
   if (aim.targetId != null && s.players[aim.targetId]) {
-    startPass(s, owner, aim.targetId, clamp(aim.power, 0.15, 1));
+    startPass(s, owner, aim.targetId, power);
+  } else if (!aim.shot && aim.point) {
+    // The line ended on open grass: play it exactly there.
+    startSpacePass(s, owner, aim.point.x, aim.point.z, power);
   } else {
-    startShot(s, owner, aim.dirX, aim.dirZ, clamp(aim.power, 0.15, 1));
+    startShot(s, owner, aim.dirX, aim.dirZ, power);
   }
   return true;
 }
@@ -847,6 +896,11 @@ export function previewKick(s: MatchState, aim: Aim, takerId?: number | null): K
     toX = clamp(q.x + (dx / d) * lead, -PITCH.halfL + 1.2, PITCH.halfL - 1.2);
     toZ = clamp(q.z + (dz / d) * lead, -PITCH.halfW + 1.2, PITCH.halfW - 1.2);
     arc = clamp(d * 0.012 * (0.4 + aim.power), 0, 1.4);
+  } else if (!aim.shot && aim.point) {
+    // Free line into space: the guide ends exactly under the finger.
+    toX = clamp(aim.point.x, -PITCH.halfL + 1.2, PITCH.halfL - 1.2);
+    toZ = clamp(aim.point.z, -PITCH.halfW + 1.2, PITCH.halfW - 1.2);
+    arc = clamp(hypot(toX - b.x, toZ - b.z) * 0.012 * (0.4 + aim.power), 0, 1.4);
   } else {
     const len = hypot(aim.dirX, aim.dirZ) || 1;
     const ux = aim.dirX / len;
@@ -945,32 +999,69 @@ function setupRuns(
   arrivalZ: number,
   receiver: number,
 ): void {
-  const dir = attackDir(passerTeam);
+  const halfL = PITCH.halfL;
+  const halfW = PITCH.halfW;
   const runs: { x: number; z: number }[] = [];
+
   for (const p of s.players) {
+    // Everything is measured from the player's own goal line, so both teams keep their shape
+    // whichever way they attack.
+    const ownDir = attackDir(p.team);
+    const ownGoal = -ownDir * halfL;
+    const ballDepth = (arrivalX - ownGoal) * ownDir;
+    const attacking = p.team === passerTeam;
+
     if (p.isKeeper) {
-      runs.push({ x: p.x, z: p.z });
+      runs.push({
+        x: ownGoal + ownDir * 2.2,
+        z: clamp(arrivalZ * 0.3, -PITCH.goalHalf + 0.6, PITCH.goalHalf - 0.6),
+      });
       continue;
     }
     if (p.id === receiver) {
       runs.push({ x: arrivalX, z: arrivalZ });
       continue;
     }
-    const drift = clamp((arrivalZ - p.z) * 0.32, -7, 7);
-    if (p.team === passerTeam) {
-      const push = p.role === "FW" ? 8 : p.role === "MF" ? 6 : 3;
-      runs.push({
-        x: clamp(p.x + dir * push, -PITCH.halfL + 3, PITCH.halfL - 3),
-        z: clamp(p.z + drift, -PITCH.halfW + 2, PITCH.halfW - 2),
-      });
+
+    // How far up the pitch this player's line sits, relative to the ball.
+    let depth: number;
+    if (attacking) {
+      // The team with the ball pushes up, but the back four stay behind it.
+      if (p.role === "DF") depth = clamp(ballDepth - 20, 14, 50);
+      else if (p.role === "MF") depth = clamp(ballDepth - 4, 24, 72);
+      else depth = clamp(ballDepth + 14, 38, 94);
     } else {
-      const drop = p.role === "FW" ? 2.5 : p.role === "MF" ? 4 : 3;
-      runs.push({
-        x: clamp(p.x - dir * drop, -PITCH.halfL + 3, PITCH.halfL - 3),
-        z: clamp(p.z + drift * 0.8, -PITCH.halfW + 2, PITCH.halfW - 2),
-      });
+      // Defending: drop between the ball and the goal, forwards stay as an outlet.
+      if (p.role === "DF") depth = clamp(ballDepth - 11, 9, 34);
+      else if (p.role === "MF") depth = clamp(ballDepth - 3, 17, 58);
+      else depth = clamp(ballDepth + 13, 26, 82);
     }
+
+    // Lateral shape: the block slides toward the ball's side, and the attack spreads wide.
+    const slide = clamp((arrivalZ - p.baseV * ownDir) * 0.3, -8, 8);
+    let z = p.baseV * ownDir + slide * (attacking ? 0.55 : 0.85);
+    if (attacking && p.role === "FW") {
+      // Forwards attack the channels, hugging their own touchline.
+      const side = p.baseV >= 0 ? 1 : -1;
+      z = side * clamp(Math.abs(p.baseV) + 14, 12, halfW - 7) + slide * 0.25;
+    } else if (attacking && p.role === "MF" && Math.abs(p.baseV) > 20) {
+      // Wide midfielders hold the flank.
+      z = (p.baseV >= 0 ? 1 : -1) * (halfW - 8) + slide * 0.25;
+    }
+
+    let tx = clamp(ownGoal + ownDir * depth, -halfL + 3, halfL - 3);
+    let tz = clamp(z, -halfW + 2.5, halfW - 2.5);
+    // Never stand still: if the shape already puts him where he is, give him a few metres to cover.
+    const away = hypot(tx - p.x, tz - p.z);
+    if (away < 3.5) {
+      const ax = away > 0.2 ? (tx - p.x) / away : ownDir;
+      const az = away > 0.2 ? (tz - p.z) / away : (p.baseV >= 0 ? 1 : -1);
+      tx = clamp(tx + ax * 4, -halfL + 3, halfL - 3);
+      tz = clamp(tz + az * 4, -halfW + 2.5, halfW - 2.5);
+    }
+    runs.push({ x: tx, z: tz });
   }
+
   // The defender nearest the ball's landing spot closes it down.
   let closest = -1;
   let closestD = Infinity;
@@ -982,7 +1073,7 @@ function setupRuns(
       closest = p.id;
     }
   }
-  if (closest >= 0) runs[closest] = { x: arrivalX, z: arrivalZ };
+  if (closest >= 0 && closestD < 22) runs[closest] = { x: arrivalX, z: arrivalZ };
   s.runs = runs;
 }
 
@@ -995,18 +1086,36 @@ function moveAlongRuns(s: MatchState, dt: number): void {
     const dx = t.x - p.x;
     const dz = t.z - p.z;
     const d = hypot(dx, dz);
-    if (d < 0.12) {
-      p.vx = 0;
-      p.vz = 0;
+    if (d < 0.1) {
+      // Decelerate into the stop instead of snapping to a halt.
+      const sp = hypot(p.vx, p.vz);
+      const next = Math.max(0, sp - 18 * dt);
+      const k = sp > 0.001 ? next / sp : 0;
+      p.vx *= k;
+      p.vz *= k;
+      p.x += p.vx * dt;
+      p.z += p.vz * dt;
       continue;
     }
-    const speed = Math.min(p.pace * 0.95, d / Math.max(dt, 0.0001));
-    p.vx = (dx / d) * speed;
-    p.vz = (dz / d) * speed;
+    const ux = dx / d;
+    const uz = dz / d;
+    // Ease off over the last couple of metres so he settles on the spot rather than jolting.
+    const target = Math.min(p.pace, d * 1.8);
+    const sp = hypot(p.vx, p.vz);
+    // Acceleration is limited: heavy first steps, quick build-up, then a real sprint.
+    const accel = sp < target ? 13 * dt : 26 * dt;
+    const speed = sp < target ? Math.min(target, sp + accel) : Math.max(target, sp - accel);
+    // Turn the body toward the run at a human rate instead of snapping to the direction.
+    const want = Math.atan2(uz, ux);
+    let turn = want - p.yaw;
+    while (turn > Math.PI) turn -= Math.PI * 2;
+    while (turn < -Math.PI) turn += Math.PI * 2;
+    p.yaw += clamp(turn, -9 * dt, 9 * dt);
+    p.vx = ux * speed;
+    p.vz = uz * speed;
     p.x = clamp(p.x + p.vx * dt, -PITCH.halfL + 0.6, PITCH.halfL - 0.6);
     p.z = clamp(p.z + p.vz * dt, -PITCH.halfW + 0.6, PITCH.halfW - 0.6);
-    p.yaw = Math.atan2(dz, dx);
-    p.run += dt * 8;
+    p.run += dt * (2 + speed * 1.15);
   }
 }
 

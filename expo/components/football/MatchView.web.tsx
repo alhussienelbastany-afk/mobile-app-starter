@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState, type ComponentRef } from "react";
 import { Pressable, Text, View } from "react-native";
 
-import { aimFromDrag } from "@/lib/football/aim";
+import { aimFromDrag, aimFromPoint } from "@/lib/football/aim";
 import {
   advance,
   applyUserAim,
@@ -134,6 +134,15 @@ export function MatchView({
       const c = carrier();
       if (!c) return null;
       const power = Math.min(1, Math.max(0.2, d.moved / FULL_POWER_PX));
+      // Free line: wherever the finger sits on the turf is where the ball is played, teammate or
+      // not. Above the horizon there is no ground point, so fall back to the drag direction.
+      const w = scene.screenToWorld(d.x0 + d.dx, d.y0 + d.dy);
+      if (w) {
+        // Letting go on the man himself cancels the kick instead of firing it.
+        if (Math.hypot(w.x - c.x, w.z - c.z) < 1.8) return null;
+        const choice = aimFromPoint(s, c.id, w);
+        if (choice) return choice;
+      }
       return aimFromDrag(s, c.id, { wx: d.wx, wz: d.wz, power });
     };
 
@@ -286,7 +295,7 @@ export function MatchView({
       if (drag.mode === "aim" && drag.moved > TAP_PX) {
         const c = readAim(drag);
         setDragStat({
-          power: Math.min(1, Math.max(0.2, drag.moved / FULL_POWER_PX)),
+          power: c ? c.power : 0,
           shot: c?.shot ?? false,
           active: true,
         });
@@ -397,7 +406,7 @@ export function MatchView({
   const hint = over
     ? ""
     : hud.hasBall
-      ? "اسحب ناحية زميلك للتمرير، أو اضغط عليه — والكل واقف لحد ما تلعب"
+      ? "ارسم الخط لأي مكان في الملعب — الركنية، الجناح، ورا الدفاع — والكورة هتوصل هناك"
       : hud.defending
         ? hud.picked
           ? "دلوقتي اضغط على لاعب الخصم اللي معاه الكورة للافتكاك"

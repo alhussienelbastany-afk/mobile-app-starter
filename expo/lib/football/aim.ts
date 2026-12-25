@@ -92,7 +92,7 @@ export function aimFromDrag(s: MatchState, takerId: number, drag: AimDrag): AimC
     const sdz = tz - p.z;
     const sd = Math.hypot(sdx, sdz) || 1;
     return {
-      aim: { dirX: sdx / sd, dirZ: sdz / sd, power, targetId: null },
+      aim: { dirX: sdx / sd, dirZ: sdz / sd, power, targetId: null, shot: true },
       targetId: null,
       shot: true,
       power,
@@ -106,15 +106,28 @@ export function aimFromDrag(s: MatchState, takerId: number, drag: AimDrag): AimC
     const dz = q.z - p.z;
     const d = Math.hypot(dx, dz) || 1;
     return {
-      aim: { dirX: dx / d, dirZ: dz / d, power, targetId: q.id },
+      aim: { dirX: dx / d, dirZ: dz / d, power, targetId: q.id, shot: false },
       targetId: q.id,
       shot: false,
       power,
     };
   }
 
-  // Through ball into space along the drag direction.
-  return { aim: { dirX: ux, dirZ: uz, power, targetId: null }, targetId: null, shot: false, power };
+  // Through ball into the space the drag points at.
+  const reach = Math.min(46, Math.max(9, power * 34));
+  return {
+    aim: {
+      dirX: ux,
+      dirZ: uz,
+      power,
+      targetId: null,
+      shot: false,
+      point: { x: p.x + ux * reach, z: p.z + uz * reach },
+    },
+    targetId: null,
+    shot: false,
+    power,
+  };
 }
 
 /**
@@ -162,7 +175,12 @@ export function aimFromPoint(
     const sdz = tz - p.z;
     const sd = Math.hypot(sdx, sdz) || 1;
     const power = Math.min(1, Math.max(0.62, 0.62 + goalDist / 70));
-    return { aim: { dirX: sdx / sd, dirZ: sdz / sd, power, targetId: null }, targetId: null, shot: true, power };
+    return {
+      aim: { dirX: sdx / sd, dirZ: sdz / sd, power, targetId: null, shot: true },
+      targetId: null,
+      shot: true,
+      power,
+    };
   }
 
   if (mate && mateD < snap) {
@@ -171,17 +189,22 @@ export function aimFromPoint(
     const md = Math.hypot(mx, mz) || 1;
     // Weighted to the receiver's feet; the bar shows how long the pass is.
     return {
-      aim: { dirX: mx / md, dirZ: mz / md, power: 0.6, targetId: mate.id },
+      aim: { dirX: mx / md, dirZ: mz / md, power: 0.6, targetId: mate.id, shot: false },
       targetId: mate.id,
       shot: false,
       power: Math.min(1, Math.max(0.2, md / 40)),
     };
   }
 
-  // Ball into space: hit just hard enough to roll to the finger.
+  // Free line into space: the ball goes exactly where the finger is, corner or not.
   const speed = Math.sqrt(2 * PLAY.rollDecel * d);
-  const power = Math.min(0.78, Math.max(0.05, (speed - 11.5) / 20));
-  return { aim: { dirX: dx / d, dirZ: dz / d, power, targetId: null }, targetId: null, shot: false, power: Math.min(1, d / 40) };
+  const power = Math.min(0.9, Math.max(0.25, (speed - 9) / 22));
+  return {
+    aim: { dirX: dx / d, dirZ: dz / d, power, targetId: null, shot: false, point: { x: pt.x, z: pt.z } },
+    targetId: null,
+    shot: false,
+    power: Math.min(1, d / 40),
+  };
 }
 
 function clampAbs(v: number, max: number): number {
