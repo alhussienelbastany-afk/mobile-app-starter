@@ -1,7 +1,15 @@
 import { Pressable, Text, View } from "react-native";
 
 // Native fallback: the 3D match runs in the browser build.
-export function MatchView({ onExit }: { onExit: () => void; onNewMatch: () => void; seed: number }) {
+export function MatchView({
+  onExit,
+}: {
+  onExit: () => void;
+  onNewMatch: () => void;
+  seed: number;
+  look?: unknown;
+  options?: unknown;
+}) {
   return (
     <View style={{ flex: 1, alignItems: "center", justifyContent: "center", backgroundColor: "#0b1c10", padding: 24 }}>
       <Text style={{ color: "#fff", fontSize: 20, fontWeight: "800", textAlign: "center" }}>
