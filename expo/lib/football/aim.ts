@@ -33,7 +33,7 @@ function wrapAngle(a: number): number {
 export function aimFromDrag(s: MatchState, takerId: number, drag: AimDrag): AimChoice | null {
   const p = s.players[takerId];
   const len = Math.hypot(drag.wx, drag.wz);
-  if (len < 0.6) return null;
+  if (len < 0.35) return null;
   const ux = drag.wx / len;
   const uz = drag.wz / len;
   const dir = attackDir(p.team);
@@ -77,8 +77,8 @@ export function aimFromDrag(s: MatchState, takerId: number, drag: AimDrag): AimC
     // Keepers are only an option when the drag points back at them.
     if (q.isKeeper && (dx * dir > -2 || d > 30)) continue;
     const score = ang + d * 0.0025;
-    if (ang <= 0.62 && (!best || score < best.score)) best = { q, angle: ang, score };
-    if (ang <= 1.05 && d < 34 && (!wide || score < wide.score)) wide = { q, angle: ang, score };
+    if (ang <= 0.72 && (!best || score < best.score)) best = { q, angle: ang, score };
+    if (ang <= 1.15 && d < 34 && (!wide || score < wide.score)) wide = { q, angle: ang, score };
   }
 
   // Shooting: the drag points at the goal, is strong, and no teammate sits right on that line.

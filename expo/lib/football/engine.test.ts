@@ -53,7 +53,7 @@ describe("turn based play", () => {
       targetId: mate.id,
     });
     expect(ok).toBe(true);
-    expect(s.turn).toBe("pass");
+    expect(s.turn).toBe("move");
     expect(s.flight).not.toBeNull();
     // A pass never takes longer than ~3 s.
     expect(s.flight!.T).toBeLessThanOrEqual(3);
@@ -74,6 +74,29 @@ describe("turn based play", () => {
     s.players.forEach((p, i) => {
       expect(p.x).toBeCloseTo(still[i].x, 3);
       expect(p.z).toBeCloseTo(still[i].z, 3);
+    });
+  });
+
+  test("both teams run for three seconds after a pass, then everything stops", () => {
+    const s = createMatch(21);
+    const carrier = userCarrier(s)!;
+    const mate = mateOf(s, carrier.id);
+    const before = s.players.map((p) => ({ x: p.x, z: p.z }));
+    applyUserAim(s, { dirX: mate.x - s.ball.x, dirZ: mate.z - s.ball.z, power: 0.6, targetId: mate.id });
+
+    run(s, 1.2);
+    const moved = (team: 0 | 1) =>
+      s.players.filter((p, i) => p.team === team && Math.hypot(p.x - before[i].x, p.z - before[i].z) > 0.5).length;
+    expect(moved(0)).toBeGreaterThan(2);
+    expect(moved(1)).toBeGreaterThan(2);
+    expect(s.turn).toBe("move");
+
+    run(s, 3);
+    const frozen = s.players.map((p) => ({ x: p.x, z: p.z }));
+    run(s, 1);
+    s.players.forEach((p, i) => {
+      expect(p.x).toBeCloseTo(frozen[i].x, 3);
+      expect(p.z).toBeCloseTo(frozen[i].z, 3);
     });
   });
 

@@ -37,6 +37,8 @@ export const TIMING = {
   halfPause: 2.0,
   /** Beat after a player controls the ball before the next turn starts. */
   settle: 0.3,
+  /** Seconds both teams keep moving after a pass, then the whole pitch freezes again. */
+  move: 3,
   /** How long the opponent holds the ball before it plays its own pass. */
   aiHold: 3.2,
 } as const;
@@ -118,7 +120,7 @@ export type Ball = {
 export type Phase = "kickoff" | "play" | "goal" | "setpiece" | "penalty" | "halftime" | "fulltime";
 
 /** Whose move it is right now. */
-export type Turn = "hold" | "pass" | "shot" | "press" | "settle";
+export type Turn = "hold" | "move" | "shot" | "press" | "settle";
 
 export type SetPiece = {
   type: "throwin" | "goalkick" | "corner" | "freekick";
@@ -181,6 +183,10 @@ export type MatchState = {
   /** Whose move it is. */
   turn: Turn;
   turnT: number;
+  /** Seconds left in the movement window that follows a pass. */
+  moveT: number;
+  /** Where each player (indexed by id) runs during that window. */
+  runs: { x: number; z: number }[] | null;
   flight: Flight | null;
   press: Press | null;
   /** Countdown before the opponent plays its own pass. */
@@ -319,6 +325,8 @@ export function createMatch(seed = 20261224): MatchState {
     phaseT: 0,
     turn: "hold",
     turnT: 0,
+    moveT: 0,
+    runs: null,
     flight: null,
     press: null,
     aiT: TIMING.aiHold,
@@ -438,14 +446,16 @@ export function setupKickoff(s: MatchState, team: 0 | 1): void {
   s.possTeam = team;
   s.turn = "hold";
   s.turnT = 0;
+  s.moveT = 0;
+  s.runs = null;
   s.flight = null;
   s.press = null;
   s.aiT = TIMING.aiHold;
   if (team === s.userTeam) s.controlledId = takerId;
 }
 
-/** Puts the ball at a player's feet and hands him the next turn. */
-function giveBall(s: MatchState, pid: number): void {
+/** Hands possession to a player without ending the turn he is in. */
+function takeBall(s: MatchState, pid: number): void {
   const p = s.players[pid];
   const b = s.ball;
   b.owner = pid;
@@ -473,11 +483,18 @@ function giveBall(s: MatchState, pid: number): void {
   s.flight = null;
   s.press = null;
   s.userTackle = null;
+  s.controlledId = p.team === s.userTeam ? pid : null;
+}
+
+/** Puts the ball at a player's feet and hands him the next turn. */
+function giveBall(s: MatchState, pid: number): void {
+  takeBall(s, pid);
   s.turn = "settle";
   s.turnT = TIMING.settle;
-  s.controlledId = p.team === s.userTeam ? pid : null;
   s.selectedDefender = null;
   s.aiT = TIMING.aiHold;
+  s.runs = null;
+  s.moveT = 0;
 }
 
 /** Keeps the ball at the carrier's feet, just in front of him. */
@@ -542,7 +559,7 @@ function startPass(s: MatchState, passerId: number, targetId: number, power: num
   const toX = clamp(q.x + ux * lead, -PITCH.halfL + 1.2, PITCH.halfL - 1.2);
   const toZ = clamp(q.z + uz * lead, -PITCH.halfW + 1.2, PITCH.halfW - 1.2);
   const d2 = hypot(toX - b.x, toZ - b.z) || 1;
-  const T = clamp(d2 / (PLAY.passSpeed + power * 6), 0.6, 3);
+  const T = clamp(d2 / 22, 0.5, 1.8);
 
   for (const p of s.players) {
     p.vx = 0;
@@ -560,8 +577,11 @@ function startPass(s: MatchState, passerId: number, targetId: number, power: num
     T,
     arc: clamp(d2 * 0.012 * (0.4 + power), 0, 1.4),
   };
-  s.turn = "pass";
+  s.turn = "move";
   s.turnT = 0;
+  s.moveT = TIMING.move;
+  // Both teams run for three seconds, then the pitch freezes until the next pass.
+  setupRuns(s, passer.team, toX, toZ, targetId);
   b.owner = null;
   b.passTo = targetId;
   b.shot = false;
@@ -643,7 +663,10 @@ function startShot(s: MatchState, shooterId: number, dirX: number, dirZ: number,
     T: clamp(d2 / 16, 0.6, 2.6),
     arc: clamp(power * 1.6, 0, 2.2),
   };
-  s.turn = "pass";
+  s.turn = "move";
+  s.turnT = 0;
+  s.moveT = TIMING.move;
+  setupRuns(s, p.team, toX, toZ, -1);
   b.owner = null;
   b.passTo = -1;
   b.shot = false;
@@ -669,7 +692,8 @@ function checkIntercept(s: MatchState): boolean {
   if (!best) return false;
   best.act = 3;
   best.actT = 0.32;
-  giveBall(s, best.id);
+  // The cut-out keeps the movement window running: both teams finish their runs, then stop.
+  takeBall(s, best.id);
   pushEvent(s, "tackle", best.team === s.userTeam ? "قطعت الكرة!" : "الخصم قطع الكرة", best.team);
   return true;
 }
@@ -840,7 +864,7 @@ export function previewKick(s: MatchState, aim: Aim, takerId?: number | null): K
   }
 
   const points: PathPoint[] = [];
-  const n = 22;
+  const n = 40;
   for (let i = 1; i <= n; i += 1) {
     const k = i / n;
     points.push({
@@ -907,25 +931,81 @@ function ballAtFlight(s: MatchState, f: Flight): void {
   b.rolling += Math.hypot(b.vx, b.vz) * 0.02;
 }
 
-function moveReceiver(s: MatchState, f: Flight, dt: number): void {
-  if (f.receiver < 0) return;
-  const q = s.players[f.receiver];
-  const rem = Math.max(0.001, f.T - f.t);
-  const dx = f.toX - q.x;
-  const dz = f.toZ - q.z;
-  const d = hypot(dx, dz);
-  if (d < 0.05) {
-    q.vx = 0;
-    q.vz = 0;
-    return;
+/**
+ * Assigns every player a run for the three-second movement window that follows a pass:
+ * the receiver attacks the ball, his team pushes up to support, the other team drops and
+ * slides toward the ball, and the closest defender goes to press it.
+ */
+function setupRuns(
+  s: MatchState,
+  passerTeam: 0 | 1,
+  arrivalX: number,
+  arrivalZ: number,
+  receiver: number,
+): void {
+  const dir = attackDir(passerTeam);
+  const runs: { x: number; z: number }[] = [];
+  for (const p of s.players) {
+    if (p.isKeeper) {
+      runs.push({ x: p.x, z: p.z });
+      continue;
+    }
+    if (p.id === receiver) {
+      runs.push({ x: arrivalX, z: arrivalZ });
+      continue;
+    }
+    const drift = clamp((arrivalZ - p.z) * 0.32, -7, 7);
+    if (p.team === passerTeam) {
+      const push = p.role === "FW" ? 8 : p.role === "MF" ? 6 : 3;
+      runs.push({
+        x: clamp(p.x + dir * push, -PITCH.halfL + 3, PITCH.halfL - 3),
+        z: clamp(p.z + drift, -PITCH.halfW + 2, PITCH.halfW - 2),
+      });
+    } else {
+      const drop = p.role === "FW" ? 2.5 : p.role === "MF" ? 4 : 3;
+      runs.push({
+        x: clamp(p.x - dir * drop, -PITCH.halfL + 3, PITCH.halfL - 3),
+        z: clamp(p.z + drift * 0.8, -PITCH.halfW + 2, PITCH.halfW - 2),
+      });
+    }
   }
-  const speed = Math.min(q.pace * 1.15, d / rem);
-  q.vx = (dx / d) * speed;
-  q.vz = (dz / d) * speed;
-  q.x = clamp(q.x + q.vx * dt, -PITCH.halfL + 0.6, PITCH.halfL - 0.6);
-  q.z = clamp(q.z + q.vz * dt, -PITCH.halfW + 0.6, PITCH.halfW - 0.6);
-  q.yaw = Math.atan2(dz, dx);
-  q.run += dt * 8;
+  // The defender nearest the ball's landing spot closes it down.
+  let closest = -1;
+  let closestD = Infinity;
+  for (const p of s.players) {
+    if (p.team === passerTeam || p.isKeeper) continue;
+    const d = hypot(p.x - arrivalX, p.z - arrivalZ);
+    if (d < closestD) {
+      closestD = d;
+      closest = p.id;
+    }
+  }
+  if (closest >= 0) runs[closest] = { x: arrivalX, z: arrivalZ };
+  s.runs = runs;
+}
+
+/** Moves every player toward the run assigned for this turn's movement window. */
+function moveAlongRuns(s: MatchState, dt: number): void {
+  if (!s.runs) return;
+  for (const p of s.players) {
+    const t = s.runs[p.id];
+    if (!t) continue;
+    const dx = t.x - p.x;
+    const dz = t.z - p.z;
+    const d = hypot(dx, dz);
+    if (d < 0.12) {
+      p.vx = 0;
+      p.vz = 0;
+      continue;
+    }
+    const speed = Math.min(p.pace * 0.95, d / Math.max(dt, 0.0001));
+    p.vx = (dx / d) * speed;
+    p.vz = (dz / d) * speed;
+    p.x = clamp(p.x + p.vx * dt, -PITCH.halfL + 0.6, PITCH.halfL - 0.6);
+    p.z = clamp(p.z + p.vz * dt, -PITCH.halfW + 0.6, PITCH.halfW - 0.6);
+    p.yaw = Math.atan2(dz, dx);
+    p.run += dt * 8;
+  }
 }
 
 function resolveTackle(s: MatchState): void {
@@ -1032,7 +1112,47 @@ export function advance(s: MatchState, dtRaw: number): void {
       }
       break;
     }
-    case "pass":
+    case "move": {
+      // The ball travels while BOTH teams make their runs, then everything freezes again.
+      const f = s.flight;
+      if (f) {
+        f.t += dt;
+        ballAtFlight(s, f);
+        if (f.kind === "pass") checkIntercept(s);
+        if (s.flight && f.t >= f.T) {
+          let best: Player | null = null;
+          let bestD: number = PLAY.controlR;
+          for (const p of s.players) {
+            const d = hypot(p.x - s.ball.x, p.z - s.ball.z);
+            if (d < bestD) {
+              bestD = d;
+              best = p;
+            }
+          }
+          if (!best) {
+            let nd = Infinity;
+            for (const p of s.players) {
+              const d = hypot(p.x - s.ball.x, p.z - s.ball.z);
+              if (d < nd) {
+                nd = d;
+                best = p;
+              }
+            }
+          }
+          if (best) takeBall(s, best.id);
+        }
+      }
+      if (s.ball.owner != null) ballAtFeet(s.ball, s.players[s.ball.owner]);
+      moveAlongRuns(s, dt);
+      s.moveT -= dt;
+      if (s.moveT <= 0) {
+        s.runs = null;
+        s.turn = "settle";
+        s.turnT = TIMING.settle;
+        s.aiT = TIMING.aiHold;
+      }
+      break;
+    }
     case "shot": {
       const f = s.flight;
       if (!f) {
@@ -1042,60 +1162,21 @@ export function advance(s: MatchState, dtRaw: number): void {
       }
       f.t += dt;
       ballAtFlight(s, f);
-      if (f.kind === "shot") {
-        s.shotT += dt;
-        const keeper = keeperOf(s, (1 - f.team) as 0 | 1);
-        const dir = attackDir(f.team);
-        keeper.x = -dir * (PITCH.halfL - 0.35);
-        keeper.z = clamp(keeper.z, -PITCH.goalHalf, PITCH.goalHalf);
-        if (f.t > 0.14) {
-          const tz = clamp(f.toZ, -(PITCH.goalHalf + 0.5), PITCH.goalHalf + 0.5);
-          const dz = tz - keeper.z;
-          const step = Math.sign(dz) * Math.min(Math.abs(dz), PLAY.gkDiveSpeed * dt);
-          keeper.z += step;
-          keeper.vz = step / Math.max(dt, 0.0001);
-          keeper.dive = clamp(keeper.z / PITCH.goalHalf, -1, 1);
-          keeper.yaw = dir === 1 ? 0 : Math.PI;
-        }
-      } else {
-        moveReceiver(s, f, dt);
-        if (checkIntercept(s)) break;
+      s.shotT += dt;
+      const keeper = keeperOf(s, (1 - f.team) as 0 | 1);
+      const dir = attackDir(f.team);
+      keeper.x = -dir * (PITCH.halfL - 0.35);
+      keeper.z = clamp(keeper.z, -PITCH.goalHalf, PITCH.goalHalf);
+      if (f.t > 0.14) {
+        const tz = clamp(f.toZ, -(PITCH.goalHalf + 0.5), PITCH.goalHalf + 0.5);
+        const dz = tz - keeper.z;
+        const step = Math.sign(dz) * Math.min(Math.abs(dz), PLAY.gkDiveSpeed * dt);
+        keeper.z += step;
+        keeper.vz = step / Math.max(dt, 0.0001);
+        keeper.dive = clamp(keeper.z / PITCH.goalHalf, -1, 1);
+        keeper.yaw = dir === 1 ? 0 : Math.PI;
       }
-      if (f.t >= f.T) {
-        if (f.kind === "shot") {
-          resolveShot(s, f);
-          break;
-        }
-        s.flight = null;
-        const b = s.ball;
-        let best: Player | null = null;
-        let bestD: number = PLAY.controlR;
-        for (const p of s.players) {
-          const d = hypot(p.x - b.x, p.z - b.z);
-          if (d < bestD) {
-            bestD = d;
-            best = p;
-          }
-        }
-        if (best) {
-          giveBall(s, best.id);
-          if (best.id !== f.receiver && f.receiver >= 0) {
-            pushEvent(s, "info", best.team === s.userTeam ? "استلمت الكرة" : "الخصم استلم");
-          }
-        } else {
-          // Nobody reached it: the closest player to the loose ball picks it up.
-          let nearest: Player = s.players[0];
-          let nd = Infinity;
-          for (const p of s.players) {
-            const d = hypot(p.x - b.x, p.z - b.z);
-            if (d < nd) {
-              nd = d;
-              nearest = p;
-            }
-          }
-          giveBall(s, nearest.id);
-        }
-      }
+      if (f.t >= f.T) resolveShot(s, f);
       break;
     }
     case "press": {

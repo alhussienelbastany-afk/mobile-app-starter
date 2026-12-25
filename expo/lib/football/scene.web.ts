@@ -126,22 +126,22 @@ export function createMatchScene(
   // Grass with mowing stripes running across the pitch width
   const grassTex = (() => {
     const c = document.createElement("canvas");
-    c.width = 512;
-    c.height = 512;
+    c.width = 1024;
+    c.height = 1024;
     const g = c.getContext("2d")!;
-    const bands = 18;
+    const bands = 24;
     for (let i = 0; i < bands; i += 1) {
       g.fillStyle = i % 2 === 0 ? "#3fa04a" : "#379340";
-      g.fillRect((i * 512) / bands, 0, 512 / bands + 1, 512);
+      g.fillRect((i * 1024) / bands, 0, 1024 / bands + 1, 1024);
     }
-    // subtle grass noise
-    for (let i = 0; i < 4200; i += 1) {
-      g.fillStyle = i % 2 === 0 ? "rgba(255,255,255,0.045)" : "rgba(0,0,0,0.05)";
-      g.fillRect(Math.random() * 512, Math.random() * 512, 3, 2);
+    // fine grass grain so the turf does not read as flat paint
+    for (let i = 0; i < 16000; i += 1) {
+      g.fillStyle = i % 2 === 0 ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.055)";
+      g.fillRect(Math.random() * 1024, Math.random() * 1024, 4, 3);
     }
     const t = new THREE.CanvasTexture(c);
     t.colorSpace = THREE.SRGBColorSpace;
-    t.anisotropy = 4;
+    t.anisotropy = 8;
     return t;
   })();
   const grassMat = new THREE.MeshStandardMaterial({ map: grassTex, roughness: 0.92, metalness: 0 });
@@ -328,21 +328,21 @@ export function createMatchScene(
 
   const netTex = (() => {
     const c = document.createElement("canvas");
-    c.width = 128;
-    c.height = 128;
+    c.width = 256;
+    c.height = 256;
     const g = c.getContext("2d")!;
-    g.clearRect(0, 0, 128, 128);
-    g.strokeStyle = "rgba(255,255,255,0.96)";
-    g.lineWidth = 3;
-    for (let i = 0; i <= 8; i += 1) {
+    g.clearRect(0, 0, 256, 256);
+    g.strokeStyle = "rgba(250,253,255,0.9)";
+    g.lineWidth = 2;
+    for (let i = 0; i <= 16; i += 1) {
       const p = i * 16;
       g.beginPath();
       g.moveTo(p, 0);
-      g.lineTo(p, 128);
+      g.lineTo(p, 256);
       g.stroke();
       g.beginPath();
       g.moveTo(0, p);
-      g.lineTo(128, p);
+      g.lineTo(256, p);
       g.stroke();
     }
     const t = new THREE.CanvasTexture(c);
@@ -373,7 +373,7 @@ export function createMatchScene(
     const material = new THREE.MeshBasicMaterial({
       map: tex,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.8,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -514,21 +514,21 @@ export function createMatchScene(
 
   // Rounded body parts (capsules) instead of boxes so the players read as human at a glance.
   const G = {
-    chest: new THREE.CapsuleGeometry(0.185, 0.3, 6, 14),
-    hips: new THREE.CapsuleGeometry(0.17, 0.1, 4, 12),
-    neck: new THREE.CylinderGeometry(0.055, 0.062, 0.11, 10),
-    head: new THREE.SphereGeometry(0.126, 18, 14),
-    hair: new THREE.SphereGeometry(0.133, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.62),
-    shortsLeg: new THREE.CapsuleGeometry(0.105, 0.14, 4, 12),
-    thigh: new THREE.CapsuleGeometry(0.09, 0.2, 4, 12),
-    knee: new THREE.SphereGeometry(0.082, 10, 8),
-    shin: new THREE.CapsuleGeometry(0.075, 0.26, 4, 12),
+    chest: new THREE.CapsuleGeometry(0.185, 0.3, 10, 20),
+    hips: new THREE.CapsuleGeometry(0.17, 0.1, 6, 16),
+    neck: new THREE.CylinderGeometry(0.055, 0.062, 0.11, 14),
+    head: new THREE.SphereGeometry(0.126, 24, 18),
+    hair: new THREE.SphereGeometry(0.133, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.62),
+    shortsLeg: new THREE.CapsuleGeometry(0.105, 0.14, 6, 16),
+    thigh: new THREE.CapsuleGeometry(0.09, 0.2, 6, 16),
+    knee: new THREE.SphereGeometry(0.082, 14, 10),
+    shin: new THREE.CapsuleGeometry(0.075, 0.26, 6, 16),
     boot: new THREE.BoxGeometry(0.23, 0.085, 0.13),
-    sleeve: new THREE.CapsuleGeometry(0.072, 0.1, 4, 10),
-    upperArm: new THREE.CapsuleGeometry(0.055, 0.1, 4, 10),
-    foreArm: new THREE.CapsuleGeometry(0.048, 0.14, 4, 10),
-    hand: new THREE.SphereGeometry(0.058, 10, 8),
-    shadow: new THREE.CircleGeometry(0.44, 20),
+    sleeve: new THREE.CapsuleGeometry(0.072, 0.1, 6, 14),
+    upperArm: new THREE.CapsuleGeometry(0.055, 0.1, 6, 14),
+    foreArm: new THREE.CapsuleGeometry(0.048, 0.14, 6, 14),
+    hand: new THREE.SphereGeometry(0.058, 12, 10),
+    shadow: new THREE.CircleGeometry(0.44, 24),
   };
   const shadowMat = new THREE.MeshBasicMaterial({ color: 0x0a1a0a, transparent: true, opacity: 0.3, depthWrite: false });
 
@@ -688,10 +688,10 @@ export function createMatchScene(
     optionLanes.push(lane);
   }
 
-  // Aim trajectory dots
-  const MAX_DOTS = 40;
+  // Aim guide: one smooth line plus a dot trail, both following the real ball path.
+  const MAX_DOTS = 48;
   const dots = new THREE.InstancedMesh(
-    new THREE.SphereGeometry(0.17, 10, 7),
+    new THREE.SphereGeometry(0.115, 10, 8),
     new THREE.MeshBasicMaterial({ color: 0xfff27a }),
     MAX_DOTS,
   );
@@ -699,6 +699,16 @@ export function createMatchScene(
   dots.count = 0;
   add(dots);
   const dummy = new THREE.Object3D();
+
+  const guideGeo = new THREE.BufferGeometry();
+  guideGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(MAX_DOTS * 3), 3));
+  const guideLine = new THREE.Line(
+    guideGeo,
+    new THREE.LineBasicMaterial({ color: 0xfff27a, transparent: true, opacity: 0.9 }),
+  );
+  guideLine.frustumCulled = false;
+  guideLine.visible = false;
+  add(guideLine);
 
   // -------------------------------------------------------------------------------------------
   // Camera state
@@ -1002,20 +1012,30 @@ export function createMatchScene(
     // Aim preview: dots follow the exact kick physics, target ring pulses
     if (preview && preview.points.length > 1) {
       const n = Math.min(MAX_DOTS, preview.points.length);
-      dots.material.color.setHex(preview.shot ? 0xff7a45 : 0xfff27a);
+      const color = preview.shot ? 0xff7a45 : 0xfff27a;
+      dots.material.color.setHex(color);
+      const pos = guideGeo.getAttribute("position") as THREE.BufferAttribute;
       for (let i = 0; i < n; i += 1) {
         const pt = preview.points[i];
-        const taper = 1.08 - (i / n) * 0.55;
-        dummy.position.set(pt.x, Math.max(pt.y, 0.16) + 0.12, pt.z);
+        const taper = 0.95 - (i / n) * 0.5;
+        const y = Math.max(pt.y, 0.16) + 0.12;
+        dummy.position.set(pt.x, y, pt.z);
         dummy.scale.setScalar(taper);
         dummy.rotation.set(0, 0, 0);
         dummy.updateMatrix();
         dots.setMatrixAt(i, dummy.matrix);
+        pos.setXYZ(i, pt.x, y - 0.05, pt.z);
       }
       dots.count = n;
       dots.instanceMatrix.needsUpdate = true;
+      pos.needsUpdate = true;
+      guideGeo.setDrawRange(0, n);
+      guideGeo.computeBoundingSphere();
+      (guideLine.material as THREE.LineBasicMaterial).color.setHex(color);
+      guideLine.visible = true;
     } else {
       dots.count = 0;
+      guideLine.visible = false;
     }
 
     const ringOn =
@@ -1043,11 +1063,23 @@ export function createMatchScene(
       defenderRing.visible = false;
     }
 
-    // Camera: three-quarter view from behind the attacking team, always looking up the pitch at
-    // the goal the red team attacks. It follows the ball, widens in build-up and tightens near
-    // goal / during a shot.
-    const focusX = clamp(b.x, -PITCH.halfL + 6, PITCH.halfL - 6);
-    const focusZ = clamp(b.z, -PITCH.halfW + 6, PITCH.halfW - 6);
+    // Camera: it travels with the USER'S team, not just the ball, so his players are always on
+    // screen. The ball and his team are framed together and the view pulls back when they split.
+    let sumX = 0;
+    let sumZ = 0;
+    let sumW = 0;
+    for (const p of s.players) {
+      if (p.team !== s.userTeam) continue;
+      const w = 1 / (1 + Math.hypot(p.x - b.x, p.z - b.z) * 0.05);
+      sumX += p.x * w;
+      sumZ += p.z * w;
+      sumW += w;
+    }
+    const teamX = sumW > 0 ? sumX / sumW : b.x;
+    const teamZ = sumW > 0 ? sumZ / sumW : b.z;
+    const spread = Math.hypot(b.x - teamX, b.z - teamZ);
+    const focusX = clamp(b.x * 0.5 + teamX * 0.5, -PITCH.halfL + 5, PITCH.halfL - 5);
+    const focusZ = clamp(b.z * 0.5 + teamZ * 0.5, -PITCH.halfW + 6, PITCH.halfW - 6);
     const goalDist = Math.hypot(PITCH.halfL - focusX, focusZ);
     const tight = clamp(1 - (goalDist - 12) / 30, 0, 1);
     const shotZoom = s.turn === "shot" ? clamp(s.shotT / 0.5, 0, 1) : 0;
@@ -1055,9 +1087,10 @@ export function createMatchScene(
     // Wide, broadcast-like three-quarter view from behind the attacking team: most of the pitch
     // stays in frame so the pass lanes read at a glance. Shots tighten slightly.
     const zoom = options.zoom > 0 ? options.zoom : 1;
-    const back = (26 - 5 * zk) * portrait * zoom;
-    const height = (20 - 4 * zk) * portrait * zoom;
-    const ahead = 15 + 4 * zk;
+    const pull = clamp(spread * 0.55, 0, 13);
+    const back = (25 + pull - 5 * zk) * portrait * zoom;
+    const height = (19 + pull * 0.5 - 4 * zk) * portrait * zoom;
+    const ahead = 14 + 4 * zk;
     desiredPos.set(
       Math.max(focusX - back, -PITCH.halfL - 6),
       height + Math.sin(elapsed * 0.6) * 0.2,
@@ -1065,8 +1098,8 @@ export function createMatchScene(
     );
     desiredLook.set(focusX + ahead, 1.1, focusZ * 0.55);
 
-    const kCam = 1 - Math.exp(-3.4 * d);
-    const kLook = 1 - Math.exp(-4.8 * d);
+    const kCam = 1 - Math.exp(-5.5 * d);
+    const kLook = 1 - Math.exp(-6.5 * d);
     camPos.lerp(desiredPos, kCam);
     camLook.lerp(desiredLook, kLook);
     camera.position.copy(camPos);

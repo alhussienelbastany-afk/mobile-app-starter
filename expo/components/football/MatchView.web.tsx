@@ -68,7 +68,7 @@ const sameHud = (a: Hud, b: Hud) =>
 /** Finger travel (px) that corresponds to a full-power pass or shot. */
 const FULL_POWER_PX = 150;
 /** Below this the gesture is a tap, not a drag. */
-const TAP_PX = 14;
+const TAP_PX = 10;
 
 export function MatchView({
   onExit,
@@ -406,8 +406,8 @@ export function MatchView({
           ? "لاعبك بيضغط على حامل الكرة…"
           : hud.turn === "shot"
             ? "تسديدة…"
-            : hud.turn === "pass"
-              ? "التمريرة في الطريق…"
+            : hud.turn === "move"
+              ? "التمريرة في الطريق — الفريقين بيتحركوا ٣ ثواني…"
               : "";
 
   const accent = hud.defending ? "#ff9d62" : "#ffe33a";
