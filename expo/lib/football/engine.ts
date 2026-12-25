@@ -550,7 +550,7 @@ export function passOptions(
 }
 
 /** Starts a pass: the ball travels to a spot in front of the receiver, who runs onto it. */
-function startPass(s: MatchState, passerId: number, targetId: number, power: number): void {
+export function startPass(s: MatchState, passerId: number, targetId: number, power: number): void {
   const passer = s.players[passerId];
   const q = s.players[targetId];
   if (!passer || !q) return;
@@ -571,7 +571,7 @@ function startPass(s: MatchState, passerId: number, targetId: number, power: num
  * Plays the ball to any point on the pitch: the line the user drew. `targetId` is the teammate
  * meant to run onto it (-1 when the line ends in empty grass nobody is close to).
  */
-function startPassToPoint(
+export function startPassToPoint(
   s: MatchState,
   passerId: number,
   targetId: number,
