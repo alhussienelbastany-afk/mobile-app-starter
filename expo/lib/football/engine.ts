@@ -28,6 +28,10 @@ export const TIMING = {
   goalPause: 2.4,
   halfPause: 2.2,
   penaltySettle: 1.2,
+  /** Seconds both teams keep moving after a kick before the game waits for the next one. */
+  moveWindow: 3,
+  /** Seconds the blue team takes to pick its kick when the game is waiting on it. */
+  aiThink: 1.1,
 } as const;
 
 export const PLAY = {
@@ -174,6 +178,10 @@ export type MatchState = {
   shotT: number;
   /** Small cooldowns so woodwork events are not spammed. */
   woodworkT: number;
+  /** Turn state in open play: "wait" = everyone stands until the carrier kicks, "move" = both teams run. */
+  turn: "wait" | "move";
+  /** Seconds spent in the current turn state. */
+  turnT: number;
 };
 
 export type Aim = {
@@ -306,6 +314,8 @@ export function createMatch(seed = 20261224): MatchState {
     actLockT: 0,
     shotT: 0,
     woodworkT: 0,
+    turn: "move",
+    turnT: 0,
   };
   for (const team of [0, 1] as const) {
     FORM.forEach((f, i) => {
@@ -549,10 +559,12 @@ function giveBall(s: MatchState, pid: number): void {
   s.possTeam = p.team;
   s.userTackle = null;
   s.selectedDefender = null;
-  // Play never freezes on reception: possession simply changes hands and the game flows on.
+  // A restart (kick-off, throw-in, free kick) hands the ball over and waits for the kick.
   if (s.phase !== "play") {
     s.phase = "play";
     s.phaseT = 0;
+    s.turn = "wait";
+    s.turnT = 0;
     s.setPiece = null;
     s.penalty = null;
   }
@@ -834,6 +846,9 @@ export function kick(s: MatchState, pid: number, aim: Aim): void {
   s.penalty = null;
   s.setPiece = null;
   s.possTeam = p.team;
+  // Every kick starts a new movement window for both teams.
+  s.turn = "move";
+  s.turnT = 0;
   // One action at a time: the next user kick has to wait for this one to clear the boot.
   if (p.team === s.userTeam) {
     s.actLockT = 0.32;
@@ -1025,11 +1040,11 @@ export function userCarrier(s: MatchState): Player | null {
     if (!pen || pen.team !== s.userTeam) return null;
     return s.players[pen.taker];
   }
-  if (s.phase !== "play") return null;
+  if (s.phase !== "play" || s.turn !== "wait") return null;
   const id = s.ball.owner;
   if (id == null) return null;
   const p = s.players[id];
-  return p.team === s.userTeam ? p : null;
+  return p.team === s.userTeam && !p.isKeeper ? p : null;
 }
 
 /**
@@ -1900,7 +1915,8 @@ export function advance(s: MatchState, dtRaw: number): void {
   if (s.shotT < 10) s.shotT += dt;
 
   // Clock only runs while the ball is in play / restarting.
-  if (s.phase === "play" || s.phase === "kickoff" || s.phase === "setpiece" || s.phase === "penalty") {
+  const waiting = s.phase === "play" && s.turn === "wait" && b.owner != null;
+  if (!waiting && (s.phase === "play" || s.phase === "kickoff" || s.phase === "setpiece" || s.phase === "penalty")) {
     s.clock = Math.min(s.clock + dt * TIMING.clockRate, TIMING.halfClock * 2);
   }
   if (s.clock >= TIMING.halfClock * 2 && s.phase !== "fulltime") {
@@ -1982,18 +1998,24 @@ export function advance(s: MatchState, dtRaw: number): void {
   // ------------------------------ live play ------------------------------
   let owner = b.owner != null ? s.players[b.owner] : null;
 
-  // AI carrier decides when to release the ball. The user's carrier keeps dribbling until the
-  // user swipes, so play never stops waiting for an input. A keeper always plays it out.
-  if (owner && (owner.team !== s.userTeam || owner.isKeeper)) {
-    owner.carryT += dt;
-    const near = nearestOpponentInfo(s, owner);
-    const limit = near.d < 1.5 ? owner.thinkT * 0.35 : owner.thinkT;
-    if (owner.carryT >= limit) {
-      const aim = chooseAim(s, owner.id, false);
-      kick(s, owner.id, aim);
+  // Turn-based flow: while the game waits, everybody stands still. The user's carrier waits for
+  // the drawn line; a blue carrier (or any keeper) takes a moment and then plays it himself.
+  if (s.turn === "wait") {
+    if (!owner) {
+      s.turn = "move";
+      s.turnT = 0;
+    } else {
+      for (const p of s.players) {
+        if (p.actT > 0) p.actT = Math.max(0, p.actT - dt);
+      }
+      if (owner.team === s.userTeam && !owner.isKeeper) return;
+      s.turnT += dt;
+      if (s.turnT < TIMING.aiThink) return;
+      kick(s, owner.id, chooseAim(s, owner.id, false));
       owner = b.owner != null ? s.players[b.owner] : null;
     }
   }
+  s.turnT += dt;
 
   const ctx = buildContext(s);
   const oppHasBall = owner != null && owner.team !== s.userTeam;
@@ -2135,6 +2157,19 @@ export function advance(s: MatchState, dtRaw: number): void {
   checkOutOfBounds(s);
   if (s.phase !== "play") return;
   tryPickups(s);
+
+  // The movement window is over once somebody has the ball under control: stop and wait.
+  if (s.phase === "play" && s.turn === "move" && s.turnT >= TIMING.moveWindow && b.owner != null) {
+    s.turn = "wait";
+    s.turnT = 0;
+    s.userTackle = null;
+    for (const p of s.players) {
+      p.vx = 0;
+      p.vz = 0;
+    }
+    b.vx = 0;
+    b.vz = 0;
+  }
 
   // Half-time when the clock reaches 45:00.
   if (s.half === 1 && s.clock >= TIMING.halfClock && s.phase === "play") {

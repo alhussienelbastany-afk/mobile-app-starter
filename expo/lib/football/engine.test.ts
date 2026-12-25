@@ -72,18 +72,62 @@ describe("football engine", () => {
     expect(formatClock(s)).toBe("00:00");
   });
 
-  test("play keeps running when a red player receives the ball", () => {
+  test("the game waits for the user's kick, then both teams move for 3 seconds and it waits again", () => {
     const s = createMatch(11);
     const carrier = untilUserBall(s);
     expect(carrier).not.toBeNull();
-    expect(s.phase).toBe("play");
-    const before = { clock: s.clock, x: carrier!.x, z: carrier!.z };
+    expect(s.turn).toBe("wait");
+
+    // Waiting: nothing moves and the match clock stands still, however long the user takes.
+    const frozen = { clock: s.clock, pos: s.players.map((p) => [p.x, p.z]) };
+    for (let i = 0; i < 240; i += 1) advance(s, 1 / 60);
+    expect(s.clock).toBe(frozen.clock);
+    s.players.forEach((p, i) => {
+      expect(p.x).toBe(frozen.pos[i][0]);
+      expect(p.z).toBe(frozen.pos[i][1]);
+    });
+
+    // The kick starts the movement window.
+    expect(applyUserAim(s, chooseAim(s, carrier!.id, false))).toBe(true);
+    expect(s.turn).toBe("move");
+    let moveTime = 0;
+    let frames = 0;
+    while (s.phase === "play" && s.turn === "move" && frames < 1200) {
+      advance(s, 1 / 60);
+      moveTime += 1 / 60;
+      frames += 1;
+    }
+    if (s.phase === "play") {
+      expect(s.turn).toBe("wait");
+      expect(moveTime).toBeGreaterThanOrEqual(3 - 1e-6);
+      expect(s.ball.owner).not.toBeNull();
+    }
+    for (const team of [0, 1]) {
+      const moved = s.players.filter(
+        (p, i) => p.team === team && Math.hypot(p.x - frozen.pos[i][0], p.z - frozen.pos[i][1]) > 1,
+      );
+      expect(moved.length).toBeGreaterThan(3);
+    }
+  });
+
+  test("the blue team also waits, then plays its own kick", () => {
+    const s = createMatch(11);
+    let waited = false;
+    for (let i = 0; i < 6000 && !waited; i += 1) {
+      const c = userCarrier(s);
+      if (c && s.actLockT <= 0) applyUserAim(s, chooseAim(s, c.id, false));
+      advance(s, 1 / 60);
+      const owner = s.ball.owner == null ? null : s.players[s.ball.owner];
+      waited = s.phase === "play" && s.turn === "wait" && owner != null && owner.team === 1;
+    }
+    expect(waited).toBe(true);
+    // Blue stands still while it picks, then kicks without any input from the user.
+    const before = s.players.map((p) => [p.x, p.z]);
+    for (let i = 0; i < 30; i += 1) advance(s, 1 / 60);
+    expect(s.turn).toBe("wait");
+    s.players.forEach((p, i) => expect(Math.hypot(p.x - before[i][0], p.z - before[i][1])).toBe(0));
     for (let i = 0; i < 60; i += 1) advance(s, 1 / 60);
-    // No frozen decision state: the clock and the players keep going.
-    expect(s.clock).toBeGreaterThan(before.clock);
-    expect(s.phase === "play" || s.phase === "goal" || s.phase === "setpiece").toBe(true);
-    const moved = Math.hypot(carrier!.x - before.x, carrier!.z - before.z);
-    expect(moved).toBeGreaterThan(0.5);
+    expect(s.turn).toBe("move");
   });
 
   test("a pass travels to the teammate, who runs onto it and takes possession", () => {
@@ -200,6 +244,7 @@ describe("football engine", () => {
     s.ball.vx = 0;
     s.ball.vz = 0;
     s.controlledId = striker.id;
+    s.turn = "wait";
     const dx = PITCH.halfL - s.ball.x;
     const dz = 2.6 - s.ball.z;
     const d = Math.hypot(dx, dz);
