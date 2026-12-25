@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { aimFromDrag } from "./aim";
+import { aimFromDrag, aimFromPoint } from "./aim";
 import { createMatch, type MatchState } from "./engine";
 
 function setup(): { s: MatchState; takerId: number; mateId: number } {
@@ -62,5 +62,42 @@ describe("drag aim", () => {
   test("a tiny drag produces no aim at all", () => {
     const { s, takerId } = setup();
     expect(aimFromDrag(s, takerId, { wx: 0.1, wz: 0.1, power: 0.2 })).toBeNull();
+  });
+});
+
+describe("point aim", () => {
+  test("a finger on a teammate passes to him", () => {
+    const { s, takerId, mateId } = setup();
+    const mate = s.players[mateId];
+    mate.x = 14;
+    mate.z = 9;
+    const c = aimFromPoint(s, takerId, { x: 15, z: 10 });
+    expect(c?.targetId).toBe(mateId);
+    expect(c?.shot).toBe(false);
+  });
+
+  test("a finger in the goal mouth shoots", () => {
+    const { s, takerId } = setup();
+    s.players[takerId].x = 30;
+    s.ball.x = 30.5;
+    for (const q of s.players) if (q.team === 0 && q.id !== takerId) q.x = -30;
+    const c = aimFromPoint(s, takerId, { x: 51, z: 1 });
+    expect(c?.shot).toBe(true);
+    expect(c?.targetId).toBeNull();
+  });
+
+  test("a finger on open grass plays the ball into that space", () => {
+    const { s, takerId } = setup();
+    for (const q of s.players) if (q.team === 0 && q.id !== takerId) q.x = -40;
+    const c = aimFromPoint(s, takerId, { x: 12, z: -12 });
+    expect(c?.targetId).toBeNull();
+    expect(c?.shot).toBe(false);
+    expect(c!.aim.dirX).toBeGreaterThan(0);
+    expect(c!.aim.dirZ).toBeLessThan(0);
+  });
+
+  test("letting go on the carrier cancels the kick", () => {
+    const { s, takerId } = setup();
+    expect(aimFromPoint(s, takerId, { x: 0.5, z: 0.5 })).toBeNull();
   });
 });

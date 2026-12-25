@@ -56,6 +56,8 @@ export const PLAY = {
   gkReach: 1.1,
   /** A pass at full power covers ~3 s of flight. */
   passSpeed: 12,
+  /** How quickly a ball rolled into space slows down (m/s²), used to pick the power for it. */
+  rollDecel: 3.4,
 } as const;
 
 export type Role = "GK" | "DF" | "MF" | "FW";

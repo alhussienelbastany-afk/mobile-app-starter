@@ -7,6 +7,7 @@ import {
   createMatch,
   opponentCarrier,
   selectDefender,
+  TIMING,
   userCarrier,
   type MatchState,
 } from "./engine";
@@ -98,6 +99,34 @@ describe("turn based play", () => {
       expect(p.x).toBeCloseTo(frozen[i].x, 3);
       expect(p.z).toBeCloseTo(frozen[i].z, 3);
     });
+  });
+
+  test("the blue team waits its own turn, then plays its kick by itself", () => {
+    const s = createMatch(23);
+    const blue = s.players.find((p) => p.team === 1 && p.role === "MF")!;
+    s.phase = "play";
+    s.ball.owner = blue.id;
+    s.turn = "hold";
+    s.turnT = 0;
+    s.aiT = TIMING.aiHold;
+
+    // While it picks its pass, nobody moves — the same freeze the user's turn gets.
+    const before = s.players.map((p) => ({ x: p.x, z: p.z }));
+    run(s, 1);
+    expect(s.ball.owner).toBe(blue.id);
+    s.players.forEach((p, i) => {
+      expect(p.x).toBeCloseTo(before[i].x, 3);
+      expect(p.z).toBeCloseTo(before[i].z, 3);
+    });
+
+    // Then it kicks without any input and the movement window opens.
+    let kicked = false;
+    for (let i = 0; i < 300 && !kicked; i += 1) {
+      advance(s, 1 / 60);
+      kicked = s.turn === "move";
+    }
+    expect(kicked).toBe(true);
+    expect(s.ball.owner).not.toBe(blue.id);
   });
 
   test("an opponent standing in the lane cuts the pass out", () => {

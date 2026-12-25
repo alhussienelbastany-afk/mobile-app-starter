@@ -13,6 +13,8 @@ export type AimPreview = {
   targetId: number | null;
   shot: boolean;
   power: number;
+  /** Where the finger points on the pitch: the camera leans that way so the target stays in view. */
+  focus?: { x: number; z: number };
 };
 
 export type MatchScene = {
@@ -126,22 +128,62 @@ export function createMatchScene(
   // Grass with mowing stripes running across the pitch width
   const grassTex = (() => {
     const c = document.createElement("canvas");
-    c.width = 1024;
-    c.height = 1024;
+    const S = 2048;
+    const SH = 1024;
+    c.width = S;
+    c.height = SH;
     const g = c.getContext("2d")!;
-    const bands = 24;
+    // Mown stripes across the pitch, each one shaded softly from edge to edge like real turf.
+    const bands = 18;
+    const bw = S / bands;
     for (let i = 0; i < bands; i += 1) {
-      g.fillStyle = i % 2 === 0 ? "#3fa04a" : "#379340";
-      g.fillRect((i * 1024) / bands, 0, 1024 / bands + 1, 1024);
+      const grad = g.createLinearGradient(i * bw, 0, (i + 1) * bw, 0);
+      if (i % 2 === 0) {
+        grad.addColorStop(0, "#3c9a41");
+        grad.addColorStop(0.5, "#45a84a");
+        grad.addColorStop(1, "#3c9a41");
+      } else {
+        grad.addColorStop(0, "#2f8537");
+        grad.addColorStop(0.5, "#368f3d");
+        grad.addColorStop(1, "#2f8537");
+      }
+      g.fillStyle = grad;
+      g.fillRect(i * bw, 0, bw + 1, SH);
     }
-    // fine grass grain so the turf does not read as flat paint
-    for (let i = 0; i < 16000; i += 1) {
-      g.fillStyle = i % 2 === 0 ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.055)";
-      g.fillRect(Math.random() * 1024, Math.random() * 1024, 4, 3);
+    // Lengthwise mower passes laid over the stripes (the faint checkerboard of a stadium pitch).
+    const rowsN = 12;
+    for (let j = 0; j < rowsN; j += 2) {
+      g.fillStyle = "rgba(255,255,220,0.045)";
+      g.fillRect(0, (j * SH) / rowsN, S, SH / rowsN);
     }
+    // Grass blades: many short strokes in slightly different greens.
+    const blades = ["rgba(20,70,25,0.16)", "rgba(190,235,140,0.10)", "rgba(10,50,18,0.12)", "rgba(120,200,90,0.10)"];
+    for (let i = 0; i < 90000; i += 1) {
+      g.fillStyle = blades[i & 3];
+      g.fillRect(Math.random() * S, Math.random() * SH, 1 + (i & 1), 2 + ((i >> 1) & 3));
+    }
+    // Wear: goal mouths and the centre spot are a little drier.
+    const wear = (x: number, y: number, r: number, a: number) => {
+      const w = g.createRadialGradient(x, y, 0, x, y, r);
+      w.addColorStop(0, `rgba(150,140,70,${a})`);
+      w.addColorStop(1, "rgba(150,140,70,0)");
+      g.fillStyle = w;
+      g.fillRect(x - r, y - r, r * 2, r * 2);
+    };
+    wear(S * 0.035, SH / 2, 95, 0.3);
+    wear(S * 0.965, SH / 2, 95, 0.3);
+    wear(S / 2, SH / 2, 70, 0.14);
+    // Soft darkening toward the touchlines gives the surface depth.
+    const vg = g.createLinearGradient(0, 0, 0, SH);
+    vg.addColorStop(0, "rgba(0,30,10,0.16)");
+    vg.addColorStop(0.18, "rgba(0,30,10,0)");
+    vg.addColorStop(0.82, "rgba(0,30,10,0)");
+    vg.addColorStop(1, "rgba(0,30,10,0.16)");
+    g.fillStyle = vg;
+    g.fillRect(0, 0, S, SH);
     const t = new THREE.CanvasTexture(c);
     t.colorSpace = THREE.SRGBColorSpace;
-    t.anisotropy = 8;
+    t.anisotropy = renderer.capabilities.getMaxAnisotropy();
     return t;
   })();
   const grassMat = new THREE.MeshStandardMaterial({ map: grassTex, roughness: 0.92, metalness: 0 });
@@ -332,18 +374,30 @@ export function createMatchScene(
     c.height = 256;
     const g = c.getContext("2d")!;
     g.clearRect(0, 0, 256, 256);
-    g.strokeStyle = "rgba(250,253,255,0.9)";
-    g.lineWidth = 2;
-    for (let i = 0; i <= 16; i += 1) {
-      const p = i * 16;
-      g.beginPath();
-      g.moveTo(p, 0);
-      g.lineTo(p, 256);
-      g.stroke();
-      g.beginPath();
-      g.moveTo(0, p);
-      g.lineTo(256, p);
-      g.stroke();
+    // Knotted cord mesh: thin twine with a darker edge and a small knot at every crossing.
+    const cell = 32;
+    for (const [w, col] of [[4.2, "rgba(120,130,140,0.55)"], [2.4, "rgba(255,255,255,0.98)"]] as const) {
+      g.strokeStyle = col;
+      g.lineWidth = w;
+      for (let i = 0; i <= 8; i += 1) {
+        const p = i * cell;
+        g.beginPath();
+        g.moveTo(p, 0);
+        g.lineTo(p, 256);
+        g.stroke();
+        g.beginPath();
+        g.moveTo(0, p);
+        g.lineTo(256, p);
+        g.stroke();
+      }
+    }
+    g.fillStyle = "rgba(255,255,255,1)";
+    for (let i = 0; i <= 8; i += 1) {
+      for (let j = 0; j <= 8; j += 1) {
+        g.beginPath();
+        g.arc(i * cell, j * cell, 3.4, 0, Math.PI * 2);
+        g.fill();
+      }
     }
     const t = new THREE.CanvasTexture(c);
     t.wrapS = THREE.RepeatWrapping;
@@ -369,11 +423,13 @@ export function createMatchScene(
     const geo = new THREE.PlaneGeometry(w, h, sx, sy);
     const tex = netTex.clone();
     tex.needsUpdate = true;
-    tex.repeat.set(sx / 3.2, sy / 3.2);
+    // 8 cells per repeat, about 12 cm a cell like a real goal net.
+    tex.repeat.set(w / 0.96, h / 0.96);
     const material = new THREE.MeshBasicMaterial({
       map: tex,
       transparent: true,
-      opacity: 0.8,
+      opacity: 0.9,
+      alphaTest: 0.08,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -401,39 +457,69 @@ export function createMatchScene(
   const goalNets: GoalNet[] = [];
   for (const side of [1, -1] as const) {
     const gx = side * L;
-    const depth = 2.05;
+    // A real goal: the net runs back from the crossbar for a short roof, then slopes down to the
+    // ground bar well behind the line.
+    const depth = 2.3;
+    const topDepth = 0.95;
     const gh = PITCH.goalH;
     const gw = PITCH.goalHalf * 2;
-    const postMat = mat(0xf8fafc, 0.35, 0.25);
+    const postMat = mat(0xffffff, 0.28, 0.3);
+    const frameMat = mat(0xd9dee4, 0.45, 0.4);
+    const tube = (ax: number, ay: number, az: number, bx2: number, by: number, bz: number, r: number, material: THREE.Material) => {
+      const a = new THREE.Vector3(ax, ay, az);
+      const b2 = new THREE.Vector3(bx2, by, bz);
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, a.distanceTo(b2), 14), material);
+      m.position.copy(a).add(b2).multiplyScalar(0.5);
+      m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b2.clone().sub(a).normalize());
+      add(m);
+    };
     for (const zs of [1, -1] as const) {
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, gh, 12), postMat);
-      post.position.set(gx, gh / 2, zs * PITCH.goalHalf);
-      add(post);
-      // back upright of the net frame
-      const backPost = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, gh, 8), postMat);
-      backPost.position.set(gx + side * depth, gh / 2, zs * PITCH.goalHalf);
-      add(backPost);
+      const z = zs * PITCH.goalHalf;
+      tube(gx, 0, z, gx, gh, z, 0.07, postMat);
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.07, 12, 8), postMat);
+      cap.position.set(gx, gh, z);
+      add(cap);
+      // net supports: top bar, sloping stanchion, ground bar
+      tube(gx, gh, z, gx + side * topDepth, gh, z, 0.03, frameMat);
+      tube(gx + side * topDepth, gh, z, gx + side * depth, 0.03, z, 0.03, frameMat);
+      tube(gx, 0.03, z, gx + side * depth, 0.03, z, 0.03, frameMat);
     }
-    // crossbar
-    const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, gw, 12), postMat);
-    bar.rotation.x = Math.PI / 2;
-    bar.position.set(gx, gh, 0);
-    add(bar);
+    tube(gx, gh, -PITCH.goalHalf, gx, gh, PITCH.goalHalf, 0.07, postMat);
+    tube(gx + side * topDepth, gh, -PITCH.goalHalf, gx + side * topDepth, gh, PITCH.goalHalf, 0.025, frameMat);
+    tube(gx + side * depth, 0.03, -PITCH.goalHalf, gx + side * depth, 0.03, PITCH.goalHalf, 0.03, frameMat);
 
-    // back net: local x -> world -z*side, local +z (normal) -> world +x*side
-    const back = createPanel(gw, gh, 20, 8, side);
+    // back net: local x -> world -z*side, local +z (normal) -> world +x*side; leans in at the top
+    const slope = depth - topDepth;
+    const back = createPanel(gw, Math.hypot(gh, slope), 24, 10, side);
+    back.mesh.rotation.order = "YXZ";
     back.mesh.rotation.y = (side * Math.PI) / 2;
-    back.mesh.position.set(gx + side * depth, gh / 2, 0);
+    back.mesh.rotation.x = -Math.atan2(slope, gh);
+    back.mesh.position.set(gx + side * (topDepth + slope / 2), gh / 2, 0);
     // roof net: local y -> world -z, normal up
-    const roof = createPanel(gw, depth, 20, 6, side);
+    const roof = createPanel(gw, topDepth, 24, 4, side);
     roof.mesh.rotation.x = -Math.PI / 2;
-    roof.mesh.position.set(gx + side * (depth / 2), gh, 0);
-    // side nets
-    const sideP = createPanel(depth, gh, 6, 8, side);
+    roof.mesh.position.set(gx + side * (topDepth / 2), gh, 0);
+    // side nets: full depth at the ground, narrowing to the roof depth at the top
+    const taper = (p: NetPanel, frontSign: number) => {
+      const pos = (p.mesh.geometry as THREE.PlaneGeometry).attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i += 1) {
+        const x = p.base[i * 2];
+        const y = p.base[i * 2 + 1];
+        const f = (-frontSign * x + depth / 2) / depth;
+        const dAtY = depth + (topDepth - depth) * ((y + gh / 2) / gh);
+        const nx = (frontSign * depth) / 2 - frontSign * f * dAtY;
+        p.base[i * 2] = nx;
+        pos.setX(i, nx);
+      }
+      pos.needsUpdate = true;
+    };
+    const sideP = createPanel(depth, gh, 8, 10, side);
     sideP.mesh.position.set(gx + side * (depth / 2), gh / 2, PITCH.goalHalf);
-    const sideN = createPanel(depth, gh, 6, 8, side);
+    taper(sideP, -side);
+    const sideN = createPanel(depth, gh, 8, 10, side);
     sideN.mesh.rotation.y = Math.PI;
     sideN.mesh.position.set(gx + side * (depth / 2), gh / 2, -PITCH.goalHalf);
+    taper(sideN, side);
     goalNets.push({ side, gx, depth, back, roof, sides: [sideP, sideN] });
   }
 
@@ -545,6 +631,8 @@ export function createMatchScene(
     rz: number;
     phase: number;
     idle: number;
+    /** Smoothed running speed, so a stop or a start eases instead of snapping. */
+    spd: number;
   };
 
   const buildPlayer = (team: 0 | 1, isKeeper: boolean, skinIdx: number, hairIdx: number): Rig => {
@@ -621,7 +709,7 @@ export function createMatchScene(
     shadow.renderOrder = 1;
     scene.add(shadow);
 
-    return { root, body, legL, legR, armL, armR, head, shadow, rx: 0, rz: 0, phase: 0, idle: 0 };
+    return { root, body, legL, legR, armL, armR, head, shadow, rx: 0, rz: 0, phase: 0, idle: 0, spd: 0 };
   };
 
   // Selection ring + arrow above the player who has the ball (time is frozen while it shows)
@@ -775,7 +863,7 @@ export function createMatchScene(
 
   const animatePlayer = (p: Player, rig: Rig, s: MatchState, dt: number, time: number, goalTeam: 0 | 1 | null) => {
     // smooth render position/rotation (never snaps even if the simulation jumps)
-    const kPos = 1 - Math.exp(-22 * dt);
+    const kPos = 1 - Math.exp(-16 * dt);
     rig.rx += (p.x - rig.rx) * kPos;
     rig.rz += (p.z - rig.rz) * kPos;
     rig.root.position.x = rig.rx;
@@ -784,7 +872,8 @@ export function createMatchScene(
     rig.shadow.position.x = rig.rx;
     rig.shadow.position.z = rig.rz;
 
-    const speed = Math.hypot(p.vx, p.vz);
+    rig.spd += (Math.hypot(p.vx, p.vz) - rig.spd) * (1 - Math.exp(-9 * dt));
+    const speed = rig.spd;
     const running = speed > 0.35;
     const intensity = clamp(speed / 6.4, 0, 1.25);
 
@@ -1078,8 +1167,15 @@ export function createMatchScene(
     const teamX = sumW > 0 ? sumX / sumW : b.x;
     const teamZ = sumW > 0 ? sumZ / sumW : b.z;
     const spread = Math.hypot(b.x - teamX, b.z - teamZ);
-    const focusX = clamp(b.x * 0.5 + teamX * 0.5, -PITCH.halfL + 5, PITCH.halfL - 5);
-    const focusZ = clamp(b.z * 0.5 + teamZ * 0.5, -PITCH.halfW + 6, PITCH.halfW - 6);
+    let fx = b.x * 0.5 + teamX * 0.5;
+    let fz = b.z * 0.5 + teamZ * 0.5;
+    // While a line is being drawn the camera leans toward the finger so the target stays in view.
+    if (preview?.focus) {
+      fx += clamp((preview.focus.x - fx) * 0.4, -14, 14);
+      fz += clamp((preview.focus.z - fz) * 0.45, -12, 12);
+    }
+    const focusX = clamp(fx, -PITCH.halfL + 5, PITCH.halfL - 5);
+    const focusZ = clamp(fz, -PITCH.halfW + 6, PITCH.halfW - 6);
     const goalDist = Math.hypot(PITCH.halfL - focusX, focusZ);
     const tight = clamp(1 - (goalDist - 12) / 30, 0, 1);
     const shotZoom = s.turn === "shot" ? clamp(s.shotT / 0.5, 0, 1) : 0;
