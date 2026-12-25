@@ -1,0 +1,33 @@
+{
+  "configVersion": 0,
+  "apple": {
+    "info": {
+      "en-US": {
+        "title": "Line Goal: 3D Football",
+        "subtitle": "Stadium Match Game",
+        "description": "Step onto a 3D football pitch and start a match in seconds.\n\nLine Goal puts you inside a stadium built in real-time 3D. Tap the start button, follow the quick how-to-play guide, and take your shot.\n\nThe interface is available in Arabic, with a clean layout that keeps the focus on the match.\n\nFor the best view, play in landscape mode on your phone, or open it on a computer for a wider look at the pitch.\n\nKick off your first match today.",
+        "keywords": [
+          "soccer",
+          "arcade",
+          "sports",
+          "pitch",
+          "kick",
+          "striker",
+          "fun",
+          "penalty",
+          "landscape"
+        ],
+        "promoText": ""
+      }
+    }
+  },
+  "play": {
+    "info": {
+      "en-US": {
+        "title": "Line Goal: 3D Football",
+        "shortDescription": "Play a 3D stadium football match with a quick guide and landscape view.",
+        "fullDescription": "Line Goal is a football game set in a three-dimensional stadium. Start a match with one tap and get straight into the action on the pitch.\n\nNew to the game? A how-to-play screen explains the basics so you can pick up the controls quickly. The interface is in Arabic and designed to stay simple and easy to read.\n\nThe experience is built with real-time 3D graphics, giving the pitch and stadium depth as you play. For the best view, hold your phone in landscape orientation, or open the game on a computer for a larger screen.\n\nWhat you can do:\n- Start a 3D stadium match from the home screen\n- Read the how-to-play guide before kickoff\n- Enjoy the soccer atmosphere in landscape mode\n- Play on mobile or on a computer\n\nIf you enjoy sports and arcade-style games, this is a quick way to get a match going. Download it, step into the stadium, and take your first shot at goal."
+      }
+    }
+  }
+}

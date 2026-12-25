@@ -3,15 +3,11 @@
     "name": "Line Goal",
     "slug": "pf5d68fe2b4c949a5aebd93bcd3b395c4",
     "version": "1.0.0",
-    "orientation": "portrait",
+    "orientation": "landscape",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "scheme": "pf5d68fe2b4c949a5aebd93bcd3b395c4",
-    "platforms": [
-      "ios",
-      "android",
-      "web"
-    ],
+    "platforms": ["ios", "android", "web"],
     "ios": {
       "supportsTablet": false,
       "requireFullScreen": true,
@@ -33,7 +29,10 @@
     ],
     "android": {
       "package": "app.pf5d68fe2b4c949a5aebd93bcd3b395c4",
-      "versionCode": 2
+      "versionCode": 2,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/icon.png"
+      }
     }
   }
 }

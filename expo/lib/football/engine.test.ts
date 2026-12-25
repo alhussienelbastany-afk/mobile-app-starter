@@ -3,191 +3,257 @@ import { describe, expect, test } from "bun:test";
 import {
   advance,
   applyUserAim,
-  autoAct,
-  chooseAim,
+  applyUserTackle,
   createMatch,
-  formatClock,
+  opponentCarrier,
   PITCH,
+  selectDefender,
+  TIMING,
+  userCarrier,
   type MatchState,
 } from "./engine";
 
-/** Runs the match, acting for the user whenever the game freezes on their player. */
-function simulate(seed: number, userAuto = true) {
-  const s = createMatch(seed);
-  let decideStops = 0;
-  let simT = 0;
-  const dt = 1 / 60;
-  let sawGoalPhase = false;
-  let sawPenalty = false;
-  let sawTackle = false;
-  let sawSetPiece = false;
-  let maxBallSpeed = 0;
-  while (simT < 1200 && s.phase !== "fulltime") {
-    if (s.phase === "decide") {
-      decideStops++;
-      expect(s.decide).not.toBeNull();
-      if (userAuto) {
-        const ok = autoAct(s);
-        expect(ok).toBe(true);
-      } else {
-        // Hold the decision; kick manually along the chosen aim.
-        const aim = chooseAim(s, s.decide!.taker, s.decide!.penalty);
-        expect(applyUserAim(s, aim)).toBe(true);
-      }
-      expect(s.phase).toBe("play");
-    }
-    advance(s, dt);
-    simT += dt;
-    if (s.phase === "goal") sawGoalPhase = true;
-    if (s.penalty) sawPenalty = true;
-    if (s.setPiece) sawSetPiece = true;
-    if (s.events.some((e) => e.kind === "tackle")) sawTackle = true;
-    const sp = Math.hypot(s.ball.vx, s.ball.vz);
-    if (sp > maxBallSpeed && Number.isFinite(sp)) maxBallSpeed = sp;
-  }
-  return { s, decideStops, simT, sawGoalPhase, sawPenalty, sawTackle, sawSetPiece, maxBallSpeed };
+function run(s: MatchState, seconds: number) {
+  const frames = Math.round(seconds * 60);
+  for (let i = 0; i < frames; i += 1) advance(s, 1 / 60);
 }
 
-describe("football engine", () => {
-  test("starts a full 11v11 match with red (user) vs blue", () => {
+function mateOf(s: MatchState, pid: number) {
+  const p = s.players[pid];
+  const mate = s.players.find((q) => q.team === p.team && q.id !== pid && !q.isKeeper);
+  if (!mate) throw new Error("no teammate");
+  return mate;
+}
+
+describe("turn based play", () => {
+  test("everyone stands still while the user holds the ball", () => {
     const s = createMatch(7);
-    expect(s.players.length).toBe(22);
-    expect(s.players.filter((p) => p.team === 0).length).toBe(11);
-    expect(s.players.filter((p) => p.team === 1).length).toBe(11);
-    expect(s.players.filter((p) => p.isKeeper).length).toBe(2);
-    expect(s.score).toEqual([0, 0]);
-    expect(formatClock(s)).toBe("00:00");
+    expect(userCarrier(s)).not.toBeNull();
+    expect(s.turn).toBe("hold");
+    const before = s.players.map((p) => ({ x: p.x, z: p.z }));
+    run(s, 3);
+    s.players.forEach((p, i) => {
+      expect(p.x).toBeCloseTo(before[i].x, 3);
+      expect(p.z).toBeCloseTo(before[i].z, 3);
+    });
+    expect(s.turn).toBe("hold");
+    // The clock does not run while the user is thinking.
+    expect(s.clock).toBe(0);
   });
 
-  test("freezes the game when a red player receives the ball", () => {
-    const s = createMatch(11);
-    let frozen = false;
-    for (let i = 0; i < 600; i++) {
-      if (s.phase === "decide") {
-        frozen = true;
-        break;
-      }
-      advance(s, 1 / 60);
-    }
-    expect(frozen).toBe(true);
-    expect(s.decide).not.toBeNull();
-    const taker = s.players[s.decide!.taker];
-    expect(taker.team).toBe(0);
-    // The world is frozen: nothing moves while waiting for the user.
-    const snapshot = s.players.map((p) => [p.x, p.z] as const);
-    const bx = s.ball.x;
-    for (let i = 0; i < 30; i++) advance(s, 1 / 60);
-    expect(s.phase).toBe("decide");
-    expect(s.players.map((p) => [p.x, p.z] as const)).toEqual(snapshot);
-    expect(s.ball.x).toBe(bx);
+  test("a pass travels, the receiver runs onto it, then the pitch freezes again", () => {
+    const s = createMatch(9);
+    const carrier = userCarrier(s)!;
+    const mate = mateOf(s, carrier.id);
+    const ballStart = { x: s.ball.x, z: s.ball.z };
+    const mateStart = { x: mate.x, z: mate.z };
+
+    const ok = applyUserAim(s, {
+      dirX: mate.x - s.ball.x,
+      dirZ: mate.z - s.ball.z,
+      power: 0.6,
+      targetId: mate.id,
+    });
+    expect(ok).toBe(true);
+    expect(s.turn).toBe("move");
+    expect(s.flight).not.toBeNull();
+    // A pass never takes longer than ~3 s.
+    expect(s.flight!.T).toBeLessThanOrEqual(3);
+
+    run(s, 0.5);
+    expect(Math.hypot(s.ball.x - ballStart.x, s.ball.z - ballStart.z)).toBeGreaterThan(1);
+    expect(Math.hypot(mate.x - mateStart.x, mate.z - mateStart.z)).toBeGreaterThan(0.2);
+
+    run(s, 4);
+    expect(s.ball.owner).not.toBeNull();
+    const owner = s.players[s.ball.owner!];
+    expect(["hold", "settle"]).toContain(s.turn);
+    expect(owner.team).toBe(0);
+
+    // Frozen again: nobody moves on the next second.
+    const still = s.players.map((p) => ({ x: p.x, z: p.z }));
+    run(s, 1);
+    s.players.forEach((p, i) => {
+      expect(p.x).toBeCloseTo(still[i].x, 3);
+      expect(p.z).toBeCloseTo(still[i].z, 3);
+    });
   });
 
-  test("plays a complete realistic match to full time", () => {
-    let totalDecides = 0;
-    let goals = 0;
-    for (const seed of [3, 17, 42, 99, 1234]) {
-      const r = simulate(seed);
-      expect(r.s.phase).toBe("fulltime");
-      expect(formatClock(r.s)).toBe("90:00");
-      totalDecides += r.decideStops;
-      goals += r.s.score[0] + r.s.score[1];
-      for (const p of r.s.players) {
-        expect(Number.isFinite(p.x) && Number.isFinite(p.z)).toBe(true);
-        expect(Math.abs(p.z)).toBeLessThanOrEqual(PITCH.halfW + 2);
-      }
-      expect(r.s.players.some((p) => p.run > 1)).toBe(true);
-      expect(r.maxBallSpeed).toBeGreaterThan(8);
-      expect(r.maxBallSpeed).toBeLessThan(45);
-    }
-    expect(totalDecides).toBeGreaterThan(20);
-    expect(goals).toBeGreaterThan(0);
-  });
-
-  test("the ball stays in bounds or goes out for set pieces / goals", () => {
-    const r = simulate(2026);
-    for (const e of r.s.events) {
-      expect(e.text.length).toBeGreaterThan(0);
-    }
-    expect(r.s.shots[0] + r.s.shots[1]).toBeGreaterThan(0);
-    expect(r.s.events.length).toBeGreaterThan(2);
-  });
-
-  test("user can pass, shoot and direct the ball with an aim", () => {
-    const s = createMatch(5);
-    for (let i = 0; i < 1200 && s.phase !== "decide"; i++) advance(s, 1 / 60);
-    expect(s.phase).toBe("decide");
-    const taker = s.players[s.decide!.taker];
-    const mate = s.players.find((p) => p.team === 0 && p.id !== taker.id && p.role === "MF")!;
-    const dx = mate.x - s.ball.x;
-    const dz = mate.z - s.ball.z;
-    const d = Math.hypot(dx, dz);
-    expect(applyUserAim(s, { dirX: dx / d, dirZ: dz / d, power: 0.6, targetId: mate.id })).toBe(true);
-    expect(s.phase).toBe("play");
-    expect(s.ball.owner).toBeNull();
-    expect(Math.hypot(s.ball.vx, s.ball.vz)).toBeGreaterThan(8);
-    // The ball travels toward the selected teammate.
-    const start = { x: s.ball.x, z: s.ball.z };
-    let reached = false;
-    let moved = 0;
-    for (let i = 0; i < 360; i++) {
-      if (s.ball.owner === mate.id) {
-        reached = true;
-        break;
-      }
-      if (s.phase === "decide") break;
-      advance(s, 1 / 60);
-      moved = Math.max(moved, Math.hypot(s.ball.x - start.x, s.ball.z - start.z));
-    }
-    // Either the pass reached the mate, the game froze on a red receiver, or the ball travelled downfield and play went on.
-    expect(reached || s.phase === "decide" || (moved > 10 && s.ball.owner !== null && s.ball.owner !== taker.id)).toBe(true);
-  });
-
-  test("a hard shot at goal can score or be saved", () => {
-    const s = createMatch(8);
-    // Put a red striker near the box and fake a decide state for the shot.
-    const striker = s.players.find((p) => p.team === 0 && p.role === "FW")!;
-    striker.x = 44;
-    striker.z = 2;
-    striker.yaw = 0;
-    s.phase = "decide";
-    s.decide = { taker: striker.id, penalty: false, since: 0 };
-    s.ball.owner = striker.id;
-    s.ball.x = 44.5;
-    s.ball.z = 2;
-    const dx = PITCH.halfL - s.ball.x;
-    const dz = 2.6 - s.ball.z;
-    const d = Math.hypot(dx, dz);
-    expect(applyUserAim(s, { dirX: dx / d, dirZ: dz / d, power: 0.95, targetId: null })).toBe(true);
-    let outcome: string | null = null;
-    for (let i = 0; i < 240; i++) {
-      advance(s, 1 / 60);
-      if (s.phase === "goal") {
-        outcome = "goal";
-        break;
-      }
-      if (s.phase === "setpiece" || s.phase === "decide" || s.phase === "penalty") {
-        outcome = s.events.length ? s.events[s.events.length - 1].kind : "stop";
-        break;
-      }
-    }
-    expect(outcome).not.toBeNull();
-    expect(["goal", "save", "goalkick", "decide", "penalty", "info", "tackle"]).toContain(outcome!);
-  });
-
-  test("penalties are awarded and can be taken", () => {
+  test("both teams run for three seconds after a pass, then everything stops", () => {
     const s = createMatch(21);
-    s.phase = "decide";
-    s.decide = { taker: 9, penalty: false, since: 0 };
-    s.penalty = { team: 0, x: PITCH.halfL - PITCH.penSpot, z: 0, taker: 9 };
-    s.ball.owner = 9;
-    s.players[9].x = PITCH.halfL - PITCH.penSpot - 1.15;
-    s.players[9].z = 0;
-    s.ball.x = PITCH.halfL - PITCH.penSpot;
+    const carrier = userCarrier(s)!;
+    const mate = mateOf(s, carrier.id);
+    const before = s.players.map((p) => ({ x: p.x, z: p.z }));
+    applyUserAim(s, { dirX: mate.x - s.ball.x, dirZ: mate.z - s.ball.z, power: 0.6, targetId: mate.id });
+
+    run(s, 1.2);
+    const moved = (team: 0 | 1) =>
+      s.players.filter((p, i) => p.team === team && Math.hypot(p.x - before[i].x, p.z - before[i].z) > 0.5).length;
+    expect(moved(0)).toBeGreaterThan(2);
+    expect(moved(1)).toBeGreaterThan(2);
+    expect(s.turn).toBe("move");
+
+    run(s, 3);
+    const frozen = s.players.map((p) => ({ x: p.x, z: p.z }));
+    run(s, 1);
+    s.players.forEach((p, i) => {
+      expect(p.x).toBeCloseTo(frozen[i].x, 3);
+      expect(p.z).toBeCloseTo(frozen[i].z, 3);
+    });
+  });
+
+  test("the blue team waits its own turn, then plays its kick by itself", () => {
+    const s = createMatch(23);
+    const blue = s.players.find((p) => p.team === 1 && p.role === "MF")!;
+    s.phase = "play";
+    s.ball.owner = blue.id;
+    s.turn = "hold";
+    s.turnT = 0;
+    s.aiT = TIMING.aiHold;
+
+    // While it picks its pass, nobody moves — the same freeze the user's turn gets.
+    const before = s.players.map((p) => ({ x: p.x, z: p.z }));
+    run(s, 1);
+    expect(s.ball.owner).toBe(blue.id);
+    s.players.forEach((p, i) => {
+      expect(p.x).toBeCloseTo(before[i].x, 3);
+      expect(p.z).toBeCloseTo(before[i].z, 3);
+    });
+
+    // Then it kicks without any input and the movement window opens.
+    let kicked = false;
+    for (let i = 0; i < 300 && !kicked; i += 1) {
+      advance(s, 1 / 60);
+      kicked = s.turn === "move";
+    }
+    expect(kicked).toBe(true);
+    expect(s.ball.owner).not.toBe(blue.id);
+  });
+
+  test("the drawn line can end anywhere — the corner included", () => {
+    const s = createMatch(31);
+    const c = userCarrier(s)!;
+    // Clear the lane: this test is about the drawn line, not about a defender cutting it out.
+    for (const q of s.players) {
+      if (q.team !== 1) continue;
+      q.x = -44;
+      q.z = q.z >= 0 ? 20 : -20;
+    }
+    const cornerX = PITCH.halfL - 3;
+    const cornerZ = PITCH.halfW - 4;
+    const ok = applyUserAim(s, {
+      dirX: 0.9,
+      dirZ: 0.4,
+      power: 0.6,
+      targetId: null,
+      shot: false,
+      point: { x: cornerX, z: cornerZ },
+    });
+    expect(ok).toBe(true);
+    expect(s.turn).toBe("move");
+    // The ball is played exactly to the point under the finger, nobody standing there.
+    expect(s.flight).not.toBeNull();
+    expect(s.flight!.toX).toBeCloseTo(cornerX, 5);
+    expect(s.flight!.toZ).toBeCloseTo(cornerZ, 5);
+    expect(s.flight!.receiver).toBeGreaterThanOrEqual(-1);
+
+    run(s, 2.7);
+    expect(Math.hypot(s.ball.x - cornerX, s.ball.z - cornerZ)).toBeLessThan(5);
+  });
+
+  test("runs are role-shaped: defenders hold back, the attack spreads to the flanks", () => {
+    const s = createMatch(33);
+    const carrier = userCarrier(s)!;
+    // Pass to a midfielder so both forwards get their own channel run.
+    const mate = s.players.find((p) => p.team === 0 && p.role === "MF" && p.id !== carrier.id)!;
+    applyUserAim(s, { dirX: mate.x - s.ball.x, dirZ: mate.z - s.ball.z, power: 0.5, targetId: mate.id });
+    const runs = s.runs!;
+    const landing = s.flight!.toX;
+
+    // The back line of the team in possession never pushes past the ball.
+    const backs = s.players.filter((p) => p.team === 0 && p.role === "DF");
+    expect(backs.length).toBe(4);
+    for (const p of backs) expect(runs[p.id].x).toBeLessThan(landing);
+
+    // The two forwards split wide to opposite flanks instead of queueing up front.
+    const fw = s.players.filter((p) => p.team === 0 && p.role === "FW");
+    expect(fw.length).toBe(2);
+    expect(Math.abs(runs[fw[0].id].z)).toBeGreaterThan(18);
+    expect(Math.abs(runs[fw[1].id].z)).toBeGreaterThan(18);
+    expect(Math.sign(runs[fw[0].id].z)).not.toBe(Math.sign(runs[fw[1].id].z));
+
+    // The defending team drops men between the ball and their own goal (team 1 defends +x).
+    const theirGoal = PITCH.halfL;
+    for (const p of s.players.filter((q) => q.team === 1 && q.role === "DF")) {
+      expect(runs[p.id].x).toBeGreaterThan(landing);
+      expect(runs[p.id].x).toBeLessThan(theirGoal);
+    }
+  });
+
+  test("an opponent standing in the lane cuts the pass out", () => {
+    const s = createMatch(11);
+    const carrier = userCarrier(s)!;
+    const mate = mateOf(s, carrier.id);
+    mate.x = 0;
+    mate.z = -20;
+    const opp = s.players.find((p) => p.team === 1 && !p.isKeeper)!;
+    opp.x = (s.ball.x + mate.x) / 2;
+    opp.z = (s.ball.z + mate.z) / 2;
+
+    applyUserAim(s, {
+      dirX: mate.x - s.ball.x,
+      dirZ: mate.z - s.ball.z,
+      power: 0.5,
+      targetId: mate.id,
+    });
+    run(s, 4);
+    expect(s.ball.owner).not.toBeNull();
+    expect(s.players[s.ball.owner!].team).toBe(1);
+    expect(opponentCarrier(s)).not.toBeNull();
+  });
+
+  test("pick a player then tap the carrier to win the ball back", () => {
+    const s = createMatch(13);
+    const opp = s.players.find((p) => p.team === 1 && p.role === "MF")!;
+    s.ball.owner = opp.id;
+    s.turn = "hold";
+    s.phase = "play";
+    opp.x = 6;
+    opp.z = 0;
+
+    const defender = s.players.find((p) => p.team === 0 && p.role === "DF")!;
+    defender.x = 0;
+    defender.z = 0;
+
+    expect(selectDefender(s, defender.id)).toBe(true);
+    expect(s.selectedDefender).toBe(defender.id);
+    expect(applyUserTackle(s, defender.id)).toBe(true);
+    expect(s.turn).toBe("press");
+
+    const startDist = Math.hypot(defender.x - opp.x, defender.z - opp.z);
+    run(s, 3);
+    expect(["hold", "settle"]).toContain(s.turn);
+    // The defender ran at the carrier.
+    expect(Math.hypot(defender.x - opp.x, defender.z - opp.z)).toBeLessThan(startDist);
+    // Either he won it or the opponent kept it — never a stuck press.
+    expect(s.press).toBeNull();
+    expect(s.ball.owner).not.toBeNull();
+  });
+
+  test("a shot at goal either scores or is stopped by the keeper", () => {
+    const s = createMatch(17);
+    const carrier = userCarrier(s)!;
+    carrier.x = 34;
+    carrier.z = 0;
+    s.ball.x = carrier.x + 0.42;
     s.ball.z = 0;
-    expect(applyUserAim(s, { dirX: 1, dirZ: 0.12, power: 0.85, targetId: null })).toBe(true);
-    expect(s.ball.owner).toBeNull();
-    expect(s.phase).toBe("play");
-    for (let i = 0; i < 300; i++) advance(s, 1 / 60);
-    expect(s.phase).not.toBe("fulltime");
+    s.score = [0, 0];
+    const before = s.score.slice();
+    applyUserAim(s, { dirX: 1, dirZ: 0.15, power: 0.9, targetId: null });
+    expect(s.turn).toBe("shot");
+    run(s, 3);
+    const scored = s.score[0] > before[0];
+    const saved = s.saves[1] > 0;
+    expect(scored || saved || s.phase === "goal").toBe(true);
   });
 });
