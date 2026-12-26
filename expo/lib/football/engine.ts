@@ -168,6 +168,10 @@ export type Flight = {
   T: number;
   /** How high the ball lifts (metres). */
   arc: number;
+  /** Polyline the ball follows (the line the user drew). Straight line when absent. */
+  path?: { x: number; z: number }[];
+  /** Cumulative arc length of `path`, so the flight can be sampled by distance. */
+  cum?: number[];
 };
 
 export type Press = { defender: number; target: number };
@@ -217,6 +221,8 @@ export type MatchState = {
   shotT: number;
   /** Small cooldowns so woodwork events are not spammed. */
   woodworkT: number;
+  /** Kicks the user has played this match — the level's star rating reads this. */
+  userKicks: number;
 };
 
 export type Aim = {
@@ -354,6 +360,7 @@ export function createMatch(seed = 20261224): MatchState {
     actLockT: 0,
     shotT: 0,
     woodworkT: 0,
+    userKicks: 0,
   };
   for (const team of [0, 1] as const) {
     FORM.forEach((f, i) => {
@@ -641,6 +648,125 @@ export function startSpacePass(s: MatchState, passerId: number, x: number, z: nu
   startPassToPoint(s, passerId, receiver, toX, toZ, power);
 }
 
+/** Cumulative arc length of a drawn polyline, so a flight can be sampled by distance. */
+function cumulativeLength(pts: { x: number; z: number }[]): number[] {
+  const cum = [0];
+  for (let i = 1; i < pts.length; i += 1) {
+    cum.push(cum[i - 1] + hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z));
+  }
+  return cum;
+}
+
+/**
+ * Plays the ball along the exact line the user drew with his finger. The ball follows the
+ * polyline, the man nearest the end of the line runs onto it, and both teams get the movement
+ * window. A line that ends in the goal mouth is a shot.
+ */
+export function startDrawnKick(
+  s: MatchState,
+  passerId: number,
+  pts: { x: number; z: number }[],
+  _curl = 0,
+  power = 0.5,
+): boolean {
+  if (s.phase !== "play" || s.turn !== "hold") return false;
+  const passer = s.players[passerId];
+  if (!passer || pts.length < 2) return false;
+  const b = s.ball;
+  // The line always starts at the ball, even when the finger started a little way off it.
+  const path = hypot(pts[0].x - b.x, pts[0].z - b.z) > 0.6 ? [{ x: b.x, z: b.z }, ...pts] : pts.slice();
+  const end = path[path.length - 1];
+  const cum = cumulativeLength(path);
+  const total = cum[cum.length - 1] || 1;
+  const dir = attackDir(passer.team);
+  const inGoal =
+    Math.abs(end.z) < PITCH.goalHalf + 0.6 &&
+    (end.x - b.x) * dir > 2 &&
+    Math.abs(PITCH.halfL * dir - end.x) < 4.5;
+  // A long, fast flick leaves the foot much harder than a short slow one.
+  const pw = clamp(power, 0.15, 1);
+
+  for (const p of s.players) {
+    p.vx = 0;
+    p.vz = 0;
+  }
+  s.userKicks += 1;
+  passer.act = inGoal ? 2 : 1;
+  passer.actT = 0.34;
+  passer.yaw = Math.atan2(end.z - b.z, end.x - b.x);
+  s.controlledId = null;
+  s.selectedDefender = null;
+  b.owner = null;
+  b.lastTouch = passerId;
+  b.lastTeam = passer.team;
+  b.shot = inGoal;
+  b.curveX = 0;
+  b.curveZ = 0;
+  b.curveT = 0;
+
+  if (inGoal) {
+    s.shots[passer.team] += 1;
+    // A hammered shot travels 20–42 m/s, so it arrives before the keeper can set himself.
+    const shotSpeed = 20 + pw * 22;
+    const T = clamp(total / shotSpeed, 0.16, 1.3);
+    s.flight = {
+      kind: "shot",
+      team: passer.team,
+      receiver: -1,
+      fromX: b.x,
+      fromZ: b.z,
+      toX: end.x,
+      toZ: clamp(end.z, -(PITCH.goalHalf - 0.3), PITCH.goalHalf - 0.3),
+      t: 0,
+      T,
+      // Harder shots stay low and skid; a gentle flick lifts over the grass.
+      arc: clamp(0.5 - pw * 0.32 + total * 0.004, 0.1, 1.2),
+      path,
+      cum,
+    };
+    s.turn = "shot";
+    b.passTo = -1;
+    s.shotT = 0;
+    return true;
+  }
+
+  // Receiver: the teammate nearest the end of the line (not the passer).
+  let receiver = -1;
+  let bestD = 9;
+  for (const q of s.players) {
+    if (q.team !== passer.team || q.id === passerId) continue;
+    const d = hypot(q.x - end.x, q.z - end.z) + (q.isKeeper ? 3 : 0);
+    if (d < bestD) {
+      bestD = d;
+      receiver = q.id;
+    }
+  }
+
+  // The pass leaves the foot at 8–32 m/s depending on the drag, instead of one fixed speed.
+  const T = clamp(total / (8 + pw * 24), 0.28, 2.8);
+  s.flight = {
+    kind: "pass",
+    team: passer.team,
+    receiver,
+    fromX: b.x,
+    fromZ: b.z,
+    toX: end.x,
+    toZ: end.z,
+    t: 0,
+    T,
+    arc: clamp(total * 0.02 * (1.15 - pw), 0, 1.2),
+    path,
+    cum,
+  };
+  s.turn = "move";
+  s.turnT = 0;
+  // Both teams run for three seconds, then the pitch freezes until the next drawn line.
+  s.moveT = Math.max(TIMING.move, T + 0.6);
+  setupRuns(s, passer.team, end.x, end.z, receiver);
+  b.passTo = receiver;
+  return true;
+}
+
 /** Starts a shot (or a long clearance into space when the drag does not point at the goal). */
 function startShot(s: MatchState, shooterId: number, dirX: number, dirZ: number, power: number): void {
   const p = s.players[shooterId];
@@ -840,6 +966,7 @@ export function applyUserAim(s: MatchState, aim: Aim): boolean {
   if (owner == null) return false;
   const p = s.players[owner];
   if (p.team !== s.userTeam) return false;
+  s.userKicks += 1;
   const power = clamp(aim.power, 0.15, 1);
   if (aim.targetId != null && s.players[aim.targetId]) {
     startPass(s, owner, aim.targetId, power);
@@ -850,6 +977,30 @@ export function applyUserAim(s: MatchState, aim: Aim): boolean {
     startShot(s, owner, aim.dirX, aim.dirZ, power);
   }
   return true;
+}
+
+/**
+ * Drops the ball at a chosen player's feet and hands the next turn over — the start of a level's
+ * scenario (a corner, a free kick, a counter).
+ */
+export function startFrom(s: MatchState, carrierId: number): void {
+  const p = s.players[carrierId];
+  if (!p) return;
+  takeBall(s, carrierId);
+  s.phase = "play";
+  s.phaseT = 0;
+  s.turn = "hold";
+  s.turnT = 0;
+  s.moveT = 0;
+  s.runs = null;
+  s.flight = null;
+  s.press = null;
+  s.penalty = null;
+  s.setPiece = null;
+  s.selectedDefender = null;
+  s.controlledId = p.team === s.userTeam ? carrierId : null;
+  s.aiT = TIMING.aiHold;
+  s.userKicks = 0;
 }
 
 /** Simple auto-policy used by tests and the idle AI: best open pass, otherwise shoot. */
@@ -978,11 +1129,32 @@ function ballAtFlight(s: MatchState, f: Flight): void {
   b.prevX = b.x;
   b.prevZ = b.z;
   b.prevY = b.y;
-  b.x = lerp(f.fromX, f.toX, k);
-  b.z = lerp(f.fromZ, f.toZ, k);
+  if (f.path && f.path.length > 1 && f.cum && f.cum.length === f.path.length) {
+    // The drawn line: the ball travels along the polyline at constant speed, so it passes
+    // through exactly the spots the finger passed through.
+    const total = f.cum[f.cum.length - 1] || 1;
+    // A struck ball leaves the foot at its fastest and loses pace as it travels; a shot keeps
+    // far more of its speed than a rolled pass, which dies near the end of the line.
+    const shape = f.kind === "shot" ? 1.08 : 1.45;
+    const target = (1 - Math.pow(1 - k, shape)) * total;
+    let i = 1;
+    while (i < f.cum.length - 1 && f.cum[i] < target) i += 1;
+    const a = f.path[i - 1];
+    const c = f.path[i];
+    const segLen = f.cum[i] - f.cum[i - 1] || 1e-6;
+    const u = clamp((target - f.cum[i - 1]) / segLen, 0, 1);
+    b.x = lerp(a.x, c.x, u);
+    b.z = lerp(a.z, c.z, u);
+    const sp = (total / f.T) * shape * Math.pow(Math.max(0, 1 - k), shape - 1);
+    b.vx = ((c.x - a.x) / segLen) * sp;
+    b.vz = ((c.z - a.z) / segLen) * sp;
+  } else {
+    b.x = lerp(f.fromX, f.toX, k);
+    b.z = lerp(f.fromZ, f.toZ, k);
+    b.vx = (f.toX - f.fromX) / f.T;
+    b.vz = (f.toZ - f.fromZ) / f.T;
+  }
   b.y = PITCH.ballR + f.arc * (f.kind === "shot" ? k : Math.sin(Math.PI * k));
-  b.vx = (f.toX - f.fromX) / f.T;
-  b.vz = (f.toZ - f.fromZ) / f.T;
   b.vy = f.kind === "shot" ? f.arc / f.T : (f.arc * Math.PI * Math.cos(Math.PI * k)) / f.T;
   b.rolling += Math.hypot(b.vx, b.vz) * 0.02;
 }

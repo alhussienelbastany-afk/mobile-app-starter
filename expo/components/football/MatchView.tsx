@@ -9,6 +9,10 @@ export function MatchView({
   seed: number;
   look?: unknown;
   options?: unknown;
+  level?: unknown;
+  onResult?: (levelId: number, stars: number) => void;
+  onRetry?: () => void;
+  onNext?: () => void;
 }) {
   return (
     <View style={{ flex: 1, alignItems: "center", justifyContent: "center", backgroundColor: "#0b1c10", padding: 24 }}>
