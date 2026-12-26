@@ -1,8 +1,9 @@
 import { LinearGradient } from "expo-linear-gradient";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 
 import { MatchView } from "@/components/football/MatchView";
+import { LEVELS, isUnlocked, type Level } from "@/lib/football/levels";
 import {
   DEFAULT_LOOK,
   DEFAULT_OPTIONS,
@@ -12,16 +13,17 @@ import {
   type SceneLook,
   type SceneOptions,
 } from "@/lib/football/look";
+import { loadProgress, saveStars, totalStars, type Progress } from "@/lib/football/progress";
 
-type Screen = "home" | "play" | "player" | "skins" | "settings";
+type Screen = "home" | "play" | "player" | "skins" | "settings" | "levels";
 
 const HOW_TO = [
-  "اللعب أدوار: الكرة معاك والكل واقف — مفيش حد بيجري لوحده.",
-  "ارسم الخط لأي مكان في الملعب — حتى الركنية — والكورة هتوصل هناك، وأقرب لاعب ليك هيجري عليها.",
-  "تقدر برضه تضغط على زميلك مباشرة لو عايز الباص على رجله. الخط بيوريك مسار الكرة الحقيقي.",
-  "اسحب ناحية المرمى بقوة للتسديد، والحارس بيتحرك على مرماه.",
+  "الكرة معاك؟ اللعب بيقف خالص لحد ما ترسم.",
+  "ارسم مسار الكرة بإصبعك على العشب — خط منقط بيوريك المسار بالظبط، والكورة بتمشي عليه.",
+  "لو رفعت إيدك والخط رايح للمرمى، اللاعب بيسدد. غير كده باص لأقرب زميل عند آخر الخط.",
+  "بعد كل حركة الفريقين بيتحركوا ٣ ثواني — المهاجمين بيطلعوا والمدافعين بينزلوا — وبعدها الكل بيقف.",
   "لو الخصم قطع الكورة: اضغط على لاعب من فريقك، وبعدين اضغط على لاعب الخصم اللي معاه الكورة للافتكاك.",
-  "الخصم بيلعب دوره لوحده — قطع تمريراته بالوقوف في الخط.",
+  "النجوم: كل ما تخلص المرحلة بحركات أقل، تاخد نجوم أكتر وتفتح المرحلة اللي بعدها.",
 ];
 
 export default function HomeScreen() {
@@ -31,10 +33,27 @@ export default function HomeScreen() {
   const [seed, setSeed] = useState(20261224);
   const [look, setLook] = useState<SceneLook>(DEFAULT_LOOK);
   const [options, setOptions] = useState<SceneOptions>(DEFAULT_OPTIONS);
+  const [progress, setProgress] = useState<Progress>({});
+  const [level, setLevel] = useState<Level | null>(null);
 
-  const startMatch = () => {
+  useEffect(() => {
+    void loadProgress().then(setProgress);
+  }, []);
+
+  const reroll = () => {
     setSeed(Math.floor(Math.random() * 1_000_000_000) + 1);
     setMatchKey((k) => k + 1);
+  };
+
+  const startLevel = (next: Level) => {
+    setLevel(next);
+    reroll();
+    setScreen("play");
+  };
+
+  const startFreeMatch = () => {
+    setLevel(null);
+    reroll();
     setScreen("play");
   };
 
@@ -45,12 +64,18 @@ export default function HomeScreen() {
         seed={seed}
         look={look}
         options={options}
-        onExit={() => setScreen("home")}
-        onNewMatch={() => {
-          const next = Math.floor(Math.random() * 1_000_000_000) + 1;
-          setSeed(next);
-          setMatchKey((k) => k + 1);
+        level={level}
+        onResult={(id, stars) => {
+          void saveStars(id, stars).then(setProgress);
         }}
+        onRetry={reroll}
+        onNext={() => {
+          const next = LEVELS.find((l) => l.id === (level?.id ?? 0) + 1);
+          if (next) startLevel(next);
+          else setScreen("levels");
+        }}
+        onExit={() => setScreen(level ? "levels" : "home")}
+        onNewMatch={reroll}
       />
     );
   }
@@ -76,7 +101,86 @@ export default function HomeScreen() {
   return (
     <LinearGradient colors={["#06251a", "#0d4a2a", "#15803d", "#0b3b22"]} style={{ flex: 1 }}>
       <ScrollView contentContainerStyle={{ flexGrow: 1, alignItems: "center", justifyContent: "center", padding: 22 }}>
-        {screen === "player" ? (
+        {screen === "levels" ? (
+          <View style={{ width: "100%", maxWidth: 520 }}>
+            {back}
+            <Text style={{ color: "#fff", fontWeight: "900", fontSize: 28, marginBottom: 4 }}>المراحل</Text>
+            <Text style={{ color: "#cbeed8", fontSize: 14, fontWeight: "600", marginBottom: 16 }}>
+              نجومك: {totalStars(progress)} / {LEVELS.length * 3}
+            </Text>
+            <View style={{ gap: 10 }}>
+              {LEVELS.map((l, i) => {
+                const stars = progress[String(l.id)] ?? 0;
+                const open = isUnlocked(progress, i);
+                return (
+                  <Pressable
+                    key={l.id}
+                    disabled={!open}
+                    onPress={() => startLevel(l)}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      backgroundColor: open ? "rgba(0,0,0,0.32)" : "rgba(0,0,0,0.18)",
+                      borderWidth: 1,
+                      borderColor: open ? "rgba(255,255,255,0.22)" : "rgba(255,255,255,0.08)",
+                      borderRadius: 16,
+                      paddingHorizontal: 16,
+                      paddingVertical: 13,
+                      opacity: open ? 1 : 0.55,
+                    }}
+                  >
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flex: 1 }}>
+                      <View
+                        style={{
+                          width: 34,
+                          height: 34,
+                          borderRadius: 12,
+                          alignItems: "center",
+                          justifyContent: "center",
+                          backgroundColor: stars > 0 ? "#ffe33a" : "rgba(255,255,255,0.12)",
+                        }}
+                      >
+                        <Text style={{ color: stars > 0 ? "#0b3b22" : "#fff", fontWeight: "900", fontSize: 15 }}>
+                          {open ? l.id : "🔒"}
+                        </Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ color: "#fff", fontWeight: "900", fontSize: 16 }}>{l.name}</Text>
+                        <Text style={{ color: "rgba(255,255,255,0.62)", fontSize: 11, fontWeight: "600" }} numberOfLines={1}>
+                          {l.hint}
+                        </Text>
+                      </View>
+                    </View>
+                    <View style={{ flexDirection: "row", gap: 2 }}>
+                      {[1, 2, 3].map((n) => (
+                        <Text key={n} style={{ fontSize: 18, color: n <= stars ? "#ffe33a" : "rgba(255,255,255,0.2)" }}>
+                          ★
+                        </Text>
+                      ))}
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <Pressable
+              onPress={startFreeMatch}
+              style={{
+                marginTop: 16,
+                alignSelf: "center",
+                backgroundColor: "rgba(255,255,255,0.12)",
+                paddingHorizontal: 26,
+                paddingVertical: 11,
+                borderRadius: 999,
+                borderWidth: 1,
+                borderColor: "rgba(255,255,255,0.35)",
+              }}
+            >
+              <Text style={{ color: "#fff", fontWeight: "800", fontSize: 15 }}>مباراة حرة</Text>
+            </Pressable>
+          </View>
+        ) : screen === "player" ? (
           <View style={{ width: "100%", maxWidth: 520 }}>
             {back}
             <Text style={{ color: "#fff", fontWeight: "900", fontSize: 28, marginBottom: 4 }}>اللاعب</Text>
@@ -242,12 +346,12 @@ export default function HomeScreen() {
                 ستاد ماتش 3D
               </Text>
               <Text style={{ color: "#d8f5e0", fontSize: 15, fontWeight: "700", marginTop: 6, textAlign: "center" }}>
-                كرة قدم بالأدوار • تمريرة واحدة في كل دور • دفاع باللمس
+                ارسم مسار الكرة بإصبعك • ١١ ضد ١١ • مراحل ونجوم
               </Text>
             </View>
 
             <Pressable
-              onPress={startMatch}
+              onPress={() => setScreen("levels")}
               style={({ pressed }) => ({
                 backgroundColor: pressed ? "#b31425" : "#e11d2e",
                 paddingHorizontal: 46,
@@ -262,7 +366,7 @@ export default function HomeScreen() {
                 marginBottom: 16,
               })}
             >
-              <Text style={{ color: "#fff", fontWeight: "900", fontSize: 23, textAlign: "center" }}>ابدأ الماتش ⚽</Text>
+              <Text style={{ color: "#fff", fontWeight: "900", fontSize: 23, textAlign: "center" }}>العب المراحل ⚽</Text>
             </Pressable>
 
             <View style={{ flexDirection: "row", gap: 10, marginBottom: 14, flexWrap: "wrap", justifyContent: "center" }}>

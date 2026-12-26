@@ -1,10 +1,9 @@
-// Full-screen match screen (web): canvas + turn loop + drag-to-pass + tap-to-tackle + HUD.
+// Full-screen match screen (web): canvas + turn loop + draw-the-line control + tap-to-tackle.
 // The 3D rendering lives in lib/football/scene.web.ts; the rules live in lib/football/engine.ts.
 
 import { useEffect, useRef, useState, type ComponentRef } from "react";
 import { Pressable, Text, View } from "react-native";
 
-import { aimFromDrag, aimFromPoint } from "@/lib/football/aim";
 import {
   advance,
   applyUserAim,
@@ -13,13 +12,16 @@ import {
   formatClock,
   lastEvent,
   opponentCarrier,
-  previewKick,
   selectDefender,
+  startDrawnKick,
   userCarrier,
+  PITCH,
   type Phase,
   type Turn,
 } from "@/lib/football/engine";
+import { applyScenario, starsFor, type Level } from "@/lib/football/levels";
 import type { SceneLook, SceneOptions } from "@/lib/football/look";
+import { buildDrawnKick, samplePath } from "@/lib/football/path";
 import { createMatchScene, type AimPreview } from "@/lib/football/scene.web";
 
 type Hud = {
@@ -34,9 +36,10 @@ type Hud = {
   hasBall: boolean;
   defending: boolean;
   picked: boolean;
+  kicks: number;
 };
 
-type DragStat = { power: number; shot: boolean; active: boolean } | null;
+type LevelResult = { won: boolean; stars: number; kicks: number };
 
 const EMPTY_HUD: Hud = {
   red: 0,
@@ -50,6 +53,7 @@ const EMPTY_HUD: Hud = {
   hasBall: false,
   defending: false,
   picked: false,
+  kicks: 0,
 };
 
 const sameHud = (a: Hud, b: Hud) =>
@@ -63,12 +67,13 @@ const sameHud = (a: Hud, b: Hud) =>
   a.eventText === b.eventText &&
   a.hasBall === b.hasBall &&
   a.defending === b.defending &&
-  a.picked === b.picked;
+  a.picked === b.picked &&
+  a.kicks === b.kicks;
 
-/** Finger travel (px) that corresponds to a full-power pass or shot. */
-const FULL_POWER_PX = 150;
-/** Below this the gesture is a tap, not a drag. */
+/** Below this the gesture is a tap, not a drawn line. */
 const TAP_PX = 10;
+/** Two recorded finger points closer than this are the same point. */
+const POINT_GAP = 0.7;
 
 export function MatchView({
   onExit,
@@ -76,17 +81,28 @@ export function MatchView({
   seed,
   look,
   options,
+  level = null,
+  onResult,
+  onRetry,
+  onNext,
 }: {
   onExit: () => void;
   onNewMatch: () => void;
   seed: number;
   look: SceneLook;
   options: SceneOptions;
+  level?: Level | null;
+  onResult?: (levelId: number, stars: number) => void;
+  onRetry?: () => void;
+  onNext?: () => void;
 }) {
   const hostRef = useRef<ComponentRef<typeof View> | null>(null);
   const [hud, setHud] = useState<Hud>(EMPTY_HUD);
-  const [dragStat, setDragStat] = useState<DragStat>(null);
+  const [result, setResult] = useState<LevelResult | null>(null);
   const [webglFailed, setWebglFailed] = useState(false);
+  // Kept in a ref so a parent re-render (a new inline callback) never restarts the match.
+  const onResultRef = useRef(onResult);
+  onResultRef.current = onResult;
 
   useEffect(() => {
     const host = hostRef.current as unknown as HTMLDivElement | null;
@@ -105,12 +121,15 @@ export function MatchView({
     }
 
     const s = createMatch(seed);
+    // A level drops the ball straight into its own situation (corner, free kick, counter…).
+    if (level) applyScenario(s, level.scenario);
     let raf = 0;
     let last = performance.now();
     let acc = 0;
     let elapsed = 0;
     let hudAt = 0;
     let lastHud = EMPTY_HUD;
+    let finished: LevelResult | null = null;
     const fixed = 1 / 60;
 
     type Drag = {
@@ -121,30 +140,13 @@ export function MatchView({
       dy: number;
       moved: number;
       mode: "aim" | "tap";
-      /** World direction on the turf from the press point to the current point. */
-      wx: number;
-      wz: number;
+      /** World points under the finger, in order — the line the ball will follow. */
+      pts: { x: number; z: number }[];
     };
     let drag: Drag | null = null;
     let dragRef: Drag | null = null;
 
     const carrier = () => userCarrier(s);
-
-    const readAim = (d: Drag) => {
-      const c = carrier();
-      if (!c) return null;
-      const power = Math.min(1, Math.max(0.2, d.moved / FULL_POWER_PX));
-      // Free line: wherever the finger sits on the turf is where the ball is played, teammate or
-      // not. Above the horizon there is no ground point, so fall back to the drag direction.
-      const w = scene.screenToWorld(d.x0 + d.dx, d.y0 + d.dy);
-      if (w) {
-        // Letting go on the man himself cancels the kick instead of firing it.
-        if (Math.hypot(w.x - c.x, w.z - c.z) < 1.8) return null;
-        const choice = aimFromPoint(s, c.id, w);
-        if (choice) return choice;
-      }
-      return aimFromDrag(s, c.id, { wx: d.wx, wz: d.wz, power });
-    };
 
     const publishHud = () => {
       const ev = lastEvent(s);
@@ -164,29 +166,12 @@ export function MatchView({
         hasBall: carrier() != null,
         defending: opponentCarrier(s) != null,
         picked: s.selectedDefender != null,
+        kicks: s.userKicks,
       };
       if (!sameHud(next, lastHud)) {
         lastHud = next;
         setHud(next);
       }
-    };
-
-    /** Screen drag → direction on the pitch, so the guide follows the 3/4 camera. */
-    const worldDrag = (d: Drag) => {
-      const a = scene.screenToWorld(d.x0, d.y0);
-      const b = scene.screenToWorld(d.x0 + d.dx, d.y0 + d.dy);
-      if (a && b) {
-        const wx = b.x - a.x;
-        const wz = b.z - a.z;
-        if (Math.hypot(wx, wz) > 0.05) {
-          d.wx = wx;
-          d.wz = wz;
-          return;
-        }
-      }
-      // Above the horizon there is no ground hit: fall back to screen axes.
-      d.wx = d.dx;
-      d.wz = d.dy * 1.6;
     };
 
     /** Nearest player to a screen point (outfield only). */
@@ -229,7 +214,6 @@ export function MatchView({
       if (!opp) return;
       const w = scene.screenToWorld(clientX, clientY);
       if (!w) return;
-      // A tap next to the man on the ball is the tackle, once a defender is picked.
       const nearCarrier = Math.hypot(opp.x - w.x, opp.z - w.z) < 6.5;
       if (nearCarrier && s.selectedDefender != null) {
         applyUserTackle(s, s.selectedDefender);
@@ -237,7 +221,6 @@ export function MatchView({
       }
       const p = playerAt(clientX, clientY);
       if (!p) {
-        // Tap on empty grass still picks the closest of my players, so the first tap is never lost.
         let best = -1;
         let bd = Infinity;
         for (const q of s.players) {
@@ -258,7 +241,6 @@ export function MatchView({
       if (p.id !== opp.id && !nearCarrier) return;
       let defender = s.selectedDefender;
       if (defender == null) {
-        // Straight tap on the carrier: press with the closest player to him.
         let bd = Infinity;
         for (const q of s.players) {
           if (q.team !== s.userTeam || q.isKeeper) continue;
@@ -272,12 +254,30 @@ export function MatchView({
       if (defender != null) applyUserTackle(s, defender);
     };
 
+    /** The dotted trail under the finger: the very polyline the ball will travel. */
+    const drawnPreview = (d: Drag): AimPreview | null => {
+      if (d.pts.length < 2) return null;
+      const kick = buildDrawnKick(d.pts, 1.2);
+      if (!kick) return null;
+      const end = kick.pts[kick.pts.length - 1];
+      const trail = samplePath(kick.pts, 1.3, 70);
+      return {
+        points: [
+          { x: s.ball.x, y: PITCH.ballR, z: s.ball.z },
+          ...trail.map((p) => ({ x: p.x, y: PITCH.ballR, z: p.z })),
+        ],
+        targetId: null,
+        shot: kick.shot,
+        power: Math.min(1, kick.length / 40),
+        focus: { x: end.x, z: end.z },
+      };
+    };
+
     const onDown = (e: PointerEvent) => {
       const mode = carrier() ? "aim" : opponentCarrier(s) ? "tap" : null;
       if (!mode) return;
-      drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, dx: 0, dy: 0, moved: 0, mode, wx: 0, wz: 0 };
+      drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, dx: 0, dy: 0, moved: 0, mode, pts: [] };
       dragRef = drag;
-      if (mode === "aim") setDragStat({ power: 0, shot: false, active: true });
       try {
         host.setPointerCapture(e.pointerId);
       } catch {
@@ -290,16 +290,12 @@ export function MatchView({
       drag.dx = e.clientX - drag.x0;
       drag.dy = e.clientY - drag.y0;
       drag.moved = Math.max(drag.moved, Math.hypot(drag.dx, drag.dy));
-      worldDrag(drag);
-      dragRef = drag;
-      if (drag.mode === "aim" && drag.moved > TAP_PX) {
-        const c = readAim(drag);
-        setDragStat({
-          power: c ? c.power : 0,
-          shot: c?.shot ?? false,
-          active: true,
-        });
+      if (drag.mode === "aim") {
+        const w = scene.screenToWorld(e.clientX, e.clientY);
+        const lastPt = drag.pts[drag.pts.length - 1];
+        if (w && (!lastPt || Math.hypot(w.x - lastPt.x, w.z - lastPt.z) > POINT_GAP)) drag.pts.push(w);
       }
+      dragRef = drag;
     };
 
     const finishDrag = (e: PointerEvent, cancelled: boolean) => {
@@ -307,7 +303,6 @@ export function MatchView({
       const d = drag;
       drag = null;
       dragRef = null;
-      setDragStat(null);
       try {
         host.releasePointerCapture(e.pointerId);
       } catch {
@@ -316,9 +311,10 @@ export function MatchView({
       if (cancelled) return;
       if (d.mode === "tap") {
         if (d.moved < TAP_PX + 8) tapDefend(e.clientX, e.clientY);
-      } else if (d.moved > TAP_PX) {
-        const c = readAim(d);
-        if (c) applyUserAim(s, c.aim);
+      } else if (d.moved > TAP_PX && d.pts.length >= 2) {
+        const c = carrier();
+        const kick = buildDrawnKick(d.pts);
+        if (c && kick) startDrawnKick(s, c.id, kick.pts, kick.curl);
       } else {
         tapPass(e.clientX, e.clientY);
       }
@@ -344,37 +340,48 @@ export function MatchView({
     const ro = new ResizeObserver(resize);
     ro.observe(host);
 
+    /** A level ends on the first goal (won) or the moment the opponent wins the ball (lost). */
+    const checkLevel = () => {
+      if (!level || finished) return;
+      if (s.score[0] > 0) {
+        finished = { won: true, stars: starsFor(level, s.userKicks), kicks: s.userKicks };
+      } else if (s.ball.owner != null && s.players[s.ball.owner].team !== s.userTeam && s.turn === "hold") {
+        finished = { won: false, stars: 0, kicks: s.userKicks };
+      }
+      if (finished) {
+        if (finished.won) onResultRef.current?.(level.id, finished.stars);
+        setResult(finished);
+        publishHud();
+      }
+    };
+
     const frame = (now: number) => {
       raf = requestAnimationFrame(frame);
       const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
       last = now;
       elapsed += dt;
 
-      acc += dt;
-      let guard = 0;
-      while (acc >= fixed && guard < 5) {
-        acc -= fixed;
-        guard += 1;
-        advance(s, fixed);
+      if (!finished) {
+        acc += dt;
+        let guard = 0;
+        while (acc >= fixed && guard < 5) {
+          acc -= fixed;
+          guard += 1;
+          advance(s, fixed);
+        }
+        if (acc > fixed) acc = 0;
+        checkLevel();
       }
-      if (acc > fixed) acc = 0;
 
       // A drag only belongs to a live action: drop it if the ball has already gone.
       if (dragRef && dragRef.mode === "aim" && !carrier()) {
         drag = null;
         dragRef = null;
-        setDragStat(null);
       }
 
-      // The guide is only drawn while the finger is down, and it is the real ball path.
+      // The dotted guide is only drawn while the finger is down, and it is the real ball path.
       let preview: AimPreview | null = null;
-      if (dragRef && dragRef.mode === "aim") {
-        const c = readAim(dragRef);
-        const p = carrier();
-        if (c && p) {
-          preview = { points: previewKick(s, c.aim, p.id).points, targetId: c.targetId, shot: c.shot, power: c.power };
-        }
-      }
+      if (dragRef && dragRef.mode === "aim") preview = drawnPreview(dragRef);
 
       scene.render(s, preview, dt, elapsed);
 
@@ -397,16 +404,15 @@ export function MatchView({
       scene.dispose();
       canvas.remove();
     };
-  }, [seed, look, options]);
+  }, [seed, look, options, level]);
 
-  const over = hud.phase === "fulltime";
+  const over = hud.phase === "fulltime" || result != null;
   const resultText = hud.red === hud.blue ? "تعادل" : hud.red > hud.blue ? "فوز الأحمر!" : "فوز الأزرق!";
-  const power = dragStat?.power ?? 0;
 
-  const hint = over
+  const hint = result
     ? ""
     : hud.hasBall
-      ? "ارسم الخط لأي مكان في الملعب — الركنية، الجناح، ورا الدفاع — والكورة هتوصل هناك"
+      ? "ارسم مسار الكرة بإصبعك — والكورة هتمشي عليه بالظبط"
       : hud.defending
         ? hud.picked
           ? "دلوقتي اضغط على لاعب الخصم اللي معاه الكورة للافتكاك"
@@ -416,7 +422,7 @@ export function MatchView({
           : hud.turn === "shot"
             ? "تسديدة…"
             : hud.turn === "move"
-              ? "التمريرة في الطريق — الفريقين بيتحركوا ٣ ثواني…"
+              ? "الفريقين بيتحركوا ٣ ثواني…"
               : "";
 
   const accent = hud.defending ? "#ff9d62" : "#ffe33a";
@@ -493,8 +499,30 @@ export function MatchView({
           <Text style={{ color: "#fff", fontWeight: "800", fontSize: 12 }}>☰ القائمة</Text>
         </Pressable>
 
-        {/* Turn chip */}
-        {!over ? (
+        {/* Level objective */}
+        {level ? (
+          <View
+            style={{
+              position: "absolute",
+              top: 54,
+              left: 10,
+              right: 62,
+              backgroundColor: "rgba(8,18,28,0.72)",
+              borderWidth: 1,
+              borderColor: "rgba(255,255,255,0.16)",
+              borderRadius: 10,
+              paddingHorizontal: 10,
+              paddingVertical: 6,
+            }}
+          >
+            <Text style={{ color: "#ffe33a", fontWeight: "900", fontSize: 12 }}>
+              المرحلة {level.id} • {level.name}
+            </Text>
+            <Text style={{ color: "rgba(255,255,255,0.82)", fontSize: 11, fontWeight: "600" }} numberOfLines={1}>
+              {level.hint} — حركات: {hud.kicks}
+            </Text>
+          </View>
+        ) : (
           <View
             style={{
               position: "absolute",
@@ -512,9 +540,9 @@ export function MatchView({
               {hud.hasBall ? "دورك — الكرة معاك" : hud.defending ? "دور الخصم — دافع" : "الكرة في اللعب"}
             </Text>
           </View>
-        ) : null}
+        )}
 
-        {/* Action prompt + power meter */}
+        {/* Action prompt */}
         {!over && hint ? (
           <View pointerEvents="box-none" style={{ position: "absolute", bottom: 14, left: 0, right: 0, alignItems: "center" }}>
             <View
@@ -530,33 +558,6 @@ export function MatchView({
               }}
             >
               <Text style={{ color: accent, fontWeight: "900", fontSize: 14, textAlign: "center" }}>{hint}</Text>
-              {hud.hasBall ? (
-                <>
-                  <Text style={{ color: "rgba(255,255,255,0.86)", fontSize: 11, marginTop: 2 }}>
-                    طول السحبة = قوة الباص أو التسديدة
-                    {dragStat && dragStat.active ? (dragStat.shot ? "  •  تسديدة" : "  •  تمرير") : ""}
-                  </Text>
-                  <View
-                    style={{
-                      marginTop: 6,
-                      width: 190,
-                      height: 7,
-                      borderRadius: 999,
-                      backgroundColor: "rgba(255,255,255,0.16)",
-                      overflow: "hidden",
-                    }}
-                  >
-                    <View
-                      style={{
-                        width: `${Math.round(Math.max(0, Math.min(1, power)) * 100)}%`,
-                        height: 7,
-                        borderRadius: 999,
-                        backgroundColor: dragStat?.shot ? "#ff7a45" : "#35e0ff",
-                      }}
-                    />
-                  </View>
-                </>
-              ) : null}
             </View>
           </View>
         ) : null}
@@ -579,8 +580,69 @@ export function MatchView({
           </View>
         ) : null}
 
-        {/* Full time */}
-        {over ? (
+        {/* Level result */}
+        {result ? (
+          <View
+            style={{
+              position: "absolute",
+              inset: 0,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: "rgba(4,10,18,0.72)",
+              padding: 24,
+            }}
+          >
+            <Text style={{ color: "#fff", fontWeight: "900", fontSize: 28, textAlign: "center" }}>
+              {result.won ? "جول! المرحلة خلصت ⚽" : "الكرة راحت للخصم"}
+            </Text>
+            <View style={{ flexDirection: "row", gap: 8, marginTop: 14 }}>
+              {[1, 2, 3].map((n) => (
+                <Text
+                  key={n}
+                  style={{
+                    fontSize: 40,
+                    color: n <= result.stars ? "#ffe33a" : "rgba(255,255,255,0.22)",
+                    textShadowColor: "rgba(0,0,0,0.6)",
+                    textShadowOffset: { width: 0, height: 3 },
+                    textShadowRadius: 6,
+                  }}
+                >
+                  ★
+                </Text>
+              ))}
+            </View>
+            <Text style={{ color: "rgba(255,255,255,0.82)", fontWeight: "700", fontSize: 14, marginTop: 8 }}>
+              {result.won ? `سجّلت في ${result.kicks} حركة` : "حاول تاني — ارسم الخط بعيد عن المدافعين"}
+            </Text>
+            <View style={{ flexDirection: "row", gap: 10, marginTop: 20, flexWrap: "wrap", justifyContent: "center" }}>
+              {result.won && onNext ? (
+                <Pressable
+                  onPress={onNext}
+                  style={{ backgroundColor: "#22c55e", paddingHorizontal: 22, paddingVertical: 12, borderRadius: 999 }}
+                >
+                  <Text style={{ color: "#04240f", fontWeight: "900", fontSize: 15 }}>المرحلة التالية</Text>
+                </Pressable>
+              ) : null}
+              {onRetry ? (
+                <Pressable
+                  onPress={onRetry}
+                  style={{ backgroundColor: "#e11d2e", paddingHorizontal: 22, paddingVertical: 12, borderRadius: 999 }}
+                >
+                  <Text style={{ color: "#fff", fontWeight: "900", fontSize: 15 }}>إعادة المحاولة</Text>
+                </Pressable>
+              ) : null}
+              <Pressable
+                onPress={onExit}
+                style={{ backgroundColor: "rgba(255,255,255,0.14)", paddingHorizontal: 22, paddingVertical: 12, borderRadius: 999 }}
+              >
+                <Text style={{ color: "#fff", fontWeight: "900", fontSize: 15 }}>القائمة</Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
+
+        {/* Full time (free match) */}
+        {hud.phase === "fulltime" && !result ? (
           <View
             style={{
               position: "absolute",

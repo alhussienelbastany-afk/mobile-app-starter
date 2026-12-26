@@ -812,10 +812,10 @@ export function createMatchScene(
     optionLanes.push(lane);
   }
 
-  // Aim guide: one smooth line plus a dot trail, both following the real ball path.
-  const MAX_DOTS = 48;
+  // Aim guide: a dotted trail laid on the turf along the exact line the finger draws.
+  const MAX_DOTS = 72;
   const dots = new THREE.InstancedMesh(
-    new THREE.SphereGeometry(0.115, 10, 8),
+    new THREE.SphereGeometry(0.1, 8, 6),
     new THREE.MeshBasicMaterial({ color: 0xfff27a }),
     MAX_DOTS,
   );
@@ -823,16 +823,6 @@ export function createMatchScene(
   dots.count = 0;
   add(dots);
   const dummy = new THREE.Object3D();
-
-  const guideGeo = new THREE.BufferGeometry();
-  guideGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(MAX_DOTS * 3), 3));
-  const guideLine = new THREE.Line(
-    guideGeo,
-    new THREE.LineBasicMaterial({ color: 0xfff27a, transparent: true, opacity: 0.9 }),
-  );
-  guideLine.frustumCulled = false;
-  guideLine.visible = false;
-  add(guideLine);
 
   // -------------------------------------------------------------------------------------------
   // Camera state
@@ -1141,33 +1131,25 @@ export function createMatchScene(
     ballShadow.scale.set(hFactor, hFactor, hFactor);
     ballShadowMat.opacity = 0.42 * hFactor;
 
-    // Aim preview: dots follow the exact kick physics, target ring pulses
+    // Aim preview: a dotted trail along the drawn line (or the straight preview), with the
+    // dots thinning out toward the end so the line reads as a gesture, not a wall.
     if (preview && preview.points.length > 1) {
       const n = Math.min(MAX_DOTS, preview.points.length);
       const color = preview.shot ? 0xff7a45 : 0xfff27a;
       dots.material.color.setHex(color);
-      const pos = guideGeo.getAttribute("position") as THREE.BufferAttribute;
       for (let i = 0; i < n; i += 1) {
         const pt = preview.points[i];
-        const taper = 0.95 - (i / n) * 0.5;
-        const y = Math.max(pt.y, 0.16) + 0.12;
-        dummy.position.set(pt.x, y, pt.z);
+        const taper = 1 - (i / n) * 0.45;
+        dummy.position.set(pt.x, Math.max(pt.y, 0.16) + 0.1, pt.z);
         dummy.scale.setScalar(taper);
         dummy.rotation.set(0, 0, 0);
         dummy.updateMatrix();
         dots.setMatrixAt(i, dummy.matrix);
-        pos.setXYZ(i, pt.x, y - 0.05, pt.z);
       }
       dots.count = n;
       dots.instanceMatrix.needsUpdate = true;
-      pos.needsUpdate = true;
-      guideGeo.setDrawRange(0, n);
-      guideGeo.computeBoundingSphere();
-      (guideLine.material as THREE.LineBasicMaterial).color.setHex(color);
-      guideLine.visible = true;
     } else {
       dots.count = 0;
-      guideLine.visible = false;
     }
 
     const ringOn =
@@ -1195,47 +1177,46 @@ export function createMatchScene(
       defenderRing.visible = false;
     }
 
-    // Camera: it travels with the USER'S team, not just the ball, so his players are always on
-    // screen. The ball and his team are framed together and the view pulls back when they split.
-    let sumX = 0;
-    let sumZ = 0;
-    let sumW = 0;
-    for (const p of s.players) {
-      if (p.team !== s.userTeam) continue;
-      const w = 1 / (1 + Math.hypot(p.x - b.x, p.z - b.z) * 0.05);
-      sumX += p.x * w;
-      sumZ += p.z * w;
-      sumW += w;
-    }
-    const teamX = sumW > 0 ? sumX / sumW : b.x;
-    const teamZ = sumW > 0 ? sumZ / sumW : b.z;
-    const spread = Math.hypot(b.x - teamX, b.z - teamZ);
-    let fx = b.x * 0.5 + teamX * 0.5;
-    let fz = b.z * 0.5 + teamZ * 0.5;
+    // Camera: Score! Hero framing — the man on the ball sits low on the phone screen, the goal
+    // he is attacking is up ahead, and the camera looks down from behind his shoulder.
+    const carrierP = s.ball.owner != null ? s.players[s.ball.owner] : null;
+    const focusPlayer = carrierP ?? (s.controlledId != null ? s.players[s.controlledId] : null);
+    let fx = focusPlayer ? focusPlayer.x : b.x;
+    let fz = focusPlayer ? focusPlayer.z : b.z;
     // While a line is being drawn the camera leans toward the finger so the target stays in view.
     if (preview?.focus) {
-      fx += clamp((preview.focus.x - fx) * 0.4, -14, 14);
-      fz += clamp((preview.focus.z - fz) * 0.45, -12, 12);
+      fx += clamp((preview.focus.x - fx) * 0.35, -9, 9);
+      fz += clamp((preview.focus.z - fz) * 0.4, -9, 9);
     }
-    const focusX = clamp(fx, -PITCH.halfL + 5, PITCH.halfL - 5);
-    const focusZ = clamp(fz, -PITCH.halfW + 6, PITCH.halfW - 6);
-    const goalDist = Math.hypot(PITCH.halfL - focusX, focusZ);
-    const tight = clamp(1 - (goalDist - 12) / 30, 0, 1);
+    const ballTeam = (carrierP ? carrierP.team : (s.flight ? s.flight.team : s.userTeam)) as 0 | 1;
+    const dir = attackDir(ballTeam);
+    const focusX = clamp(fx, -PITCH.halfL + 3, PITCH.halfL - 3);
+    const focusZ = clamp(fz, -PITCH.halfW + 1.5, PITCH.halfW - 1.5);
     const shotZoom = s.turn === "shot" ? clamp(s.shotT / 0.5, 0, 1) : 0;
-    const zk = clamp(tight * 0.55 + shotZoom * 0.45, 0, 1);
-    // Wide, broadcast-like three-quarter view from behind the attacking team: most of the pitch
-    // stays in frame so the pass lanes read at a glance. Shots tighten slightly.
     const zoom = options.zoom > 0 ? options.zoom : 1;
-    const pull = clamp(spread * 0.55, 0, 13);
-    const back = (25 + pull - 5 * zk) * portrait * zoom;
-    const height = (19 + pull * 0.5 - 4 * zk) * portrait * zoom;
-    const ahead = 14 + 4 * zk;
-    desiredPos.set(
-      Math.max(focusX - back, -PITCH.halfL - 6),
-      height + Math.sin(elapsed * 0.6) * 0.2,
-      clamp(focusZ + 1.4, -PITCH.halfW - 8, PITCH.halfW + 8),
-    );
-    desiredLook.set(focusX + ahead, 1.1, focusZ * 0.55);
+    // Pull back a little while the line reaches far away, so the drawn target is on screen.
+    const aimPull = preview?.focus
+      ? clamp(Math.hypot(preview.focus.x - focusX, preview.focus.z - focusZ) * 0.4, 0, 11)
+      : 0;
+    // Teammates behind the ball (kickoff, build-up) must stay on screen: the camera backs off by
+    // however far the deepest of them is, and stays tight when the whole attack is ahead of the
+    // ball (a corner, a shot).
+    let behind = 0;
+    for (const p of s.players) {
+      if (p.team !== s.userTeam || p.isKeeper) continue;
+      behind = Math.max(behind, (focusX - p.x) * dir);
+    }
+    const wide = clamp(behind * 0.85, 0, 18);
+    const back = (16 + wide + aimPull - 4 * shotZoom) * portrait * zoom;
+    const height = (11.5 + wide * 0.62 + aimPull * 0.55 - 2.5 * shotZoom) * portrait * zoom;
+    // Never aim the view past the goal line: near the box the look point stays on the goal, so
+    // the stands never fill the frame and the pitch keeps the bottom of the screen.
+    const room = (PITCH.halfL * dir - focusX) * dir;
+    const ahead = Math.min(17 + 7 * shotZoom, Math.max(8, room + 8));
+    desiredPos.set(focusX - dir * back, height, clamp(focusZ + 0.8, -PITCH.halfW - 2, PITCH.halfW + 2));
+    // Looking straight up the line the man on the ball is facing keeps him low and centred, with
+    // the goal up ahead — the corner flag included, right at the edge of the pitch.
+    desiredLook.set(focusX + dir * ahead, 1.0, focusZ);
 
     const kCam = 1 - Math.exp(-5.5 * d);
     const kLook = 1 - Math.exp(-6.5 * d);
