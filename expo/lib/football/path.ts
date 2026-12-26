@@ -123,6 +123,16 @@ export function samplePath(pts: Pt[], step = 1.3, max = 70): Pt[] {
   return out;
 }
 
+/**
+ * How hard the kick is: how long the drawn line is and how fast the finger flicked it.
+ * A short slow drag rolls the ball; a long fast flick hammers it.
+ */
+export function kickPower(length: number, pixelsPerSecond: number): number {
+  const len = Math.min(1, Math.max(0, length / 45));
+  const flick = Math.min(1, Math.max(0, pixelsPerSecond / 900));
+  return Math.min(1, Math.max(0.2, 0.3 + len * 0.4 + flick * 0.45));
+}
+
 export type DrawnKick = {
   /** Polyline the ball follows, world space. */
   pts: Pt[];

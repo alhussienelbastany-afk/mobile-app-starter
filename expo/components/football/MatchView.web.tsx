@@ -21,7 +21,7 @@ import {
 } from "@/lib/football/engine";
 import { applyScenario, starsFor, type Level } from "@/lib/football/levels";
 import type { SceneLook, SceneOptions } from "@/lib/football/look";
-import { buildDrawnKick, samplePath } from "@/lib/football/path";
+import { buildDrawnKick, kickPower, samplePath } from "@/lib/football/path";
 import { createMatchScene, type AimPreview } from "@/lib/football/scene.web";
 
 type Hud = {
@@ -140,6 +140,8 @@ export function MatchView({
       dy: number;
       moved: number;
       mode: "aim" | "tap";
+      /** When the finger went down, so the flick's speed sets the power of the kick. */
+      t0: number;
       /** World points under the finger, in order — the line the ball will follow. */
       pts: { x: number; z: number }[];
     };
@@ -276,7 +278,17 @@ export function MatchView({
     const onDown = (e: PointerEvent) => {
       const mode = carrier() ? "aim" : opponentCarrier(s) ? "tap" : null;
       if (!mode) return;
-      drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, dx: 0, dy: 0, moved: 0, mode, pts: [] };
+      drag = {
+        id: e.pointerId,
+        x0: e.clientX,
+        y0: e.clientY,
+        dx: 0,
+        dy: 0,
+        moved: 0,
+        mode,
+        t0: performance.now(),
+        pts: [],
+      };
       dragRef = drag;
       try {
         host.setPointerCapture(e.pointerId);
@@ -314,7 +326,12 @@ export function MatchView({
       } else if (d.moved > TAP_PX && d.pts.length >= 2) {
         const c = carrier();
         const kick = buildDrawnKick(d.pts);
-        if (c && kick) startDrawnKick(s, c.id, kick.pts, kick.curl);
+        if (c && kick) {
+          // How fast the finger travelled decides how hard the ball is struck.
+          const seconds = Math.max(0.06, (performance.now() - d.t0) / 1000);
+          const flickPx = d.moved / seconds;
+          startDrawnKick(s, c.id, kick.pts, kick.curl, kickPower(kick.length, flickPx));
+        }
       } else {
         tapPass(e.clientX, e.clientY);
       }

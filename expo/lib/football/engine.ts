@@ -667,6 +667,7 @@ export function startDrawnKick(
   passerId: number,
   pts: { x: number; z: number }[],
   _curl = 0,
+  power = 0.5,
 ): boolean {
   if (s.phase !== "play" || s.turn !== "hold") return false;
   const passer = s.players[passerId];
@@ -682,6 +683,8 @@ export function startDrawnKick(
     Math.abs(end.z) < PITCH.goalHalf + 0.6 &&
     (end.x - b.x) * dir > 2 &&
     Math.abs(PITCH.halfL * dir - end.x) < 4.5;
+  // A long, fast flick leaves the foot much harder than a short slow one.
+  const pw = clamp(power, 0.15, 1);
 
   for (const p of s.players) {
     p.vx = 0;
@@ -703,7 +706,9 @@ export function startDrawnKick(
 
   if (inGoal) {
     s.shots[passer.team] += 1;
-    const T = clamp(total / 30, 0.22, 1.4);
+    // A hammered shot travels 20–42 m/s, so it arrives before the keeper can set himself.
+    const shotSpeed = 20 + pw * 22;
+    const T = clamp(total / shotSpeed, 0.16, 1.3);
     s.flight = {
       kind: "shot",
       team: passer.team,
@@ -714,7 +719,8 @@ export function startDrawnKick(
       toZ: clamp(end.z, -(PITCH.goalHalf - 0.3), PITCH.goalHalf - 0.3),
       t: 0,
       T,
-      arc: clamp(0.18 + total * 0.006, 0.14, 1.5),
+      // Harder shots stay low and skid; a gentle flick lifts over the grass.
+      arc: clamp(0.5 - pw * 0.32 + total * 0.004, 0.1, 1.2),
       path,
       cum,
     };
@@ -736,7 +742,8 @@ export function startDrawnKick(
     }
   }
 
-  const T = clamp(total / PLAY.passSpeed, 0.4, 2.8);
+  // The pass leaves the foot at 8–32 m/s depending on the drag, instead of one fixed speed.
+  const T = clamp(total / (8 + pw * 24), 0.28, 2.8);
   s.flight = {
     kind: "pass",
     team: passer.team,
@@ -747,7 +754,7 @@ export function startDrawnKick(
     toZ: end.z,
     t: 0,
     T,
-    arc: clamp(total * 0.014, 0, 1.3),
+    arc: clamp(total * 0.02 * (1.15 - pw), 0, 1.2),
     path,
     cum,
   };
@@ -1126,7 +1133,10 @@ function ballAtFlight(s: MatchState, f: Flight): void {
     // The drawn line: the ball travels along the polyline at constant speed, so it passes
     // through exactly the spots the finger passed through.
     const total = f.cum[f.cum.length - 1] || 1;
-    const target = k * total;
+    // A struck ball leaves the foot at its fastest and loses pace as it travels; a shot keeps
+    // far more of its speed than a rolled pass, which dies near the end of the line.
+    const shape = f.kind === "shot" ? 1.08 : 1.45;
+    const target = (1 - Math.pow(1 - k, shape)) * total;
     let i = 1;
     while (i < f.cum.length - 1 && f.cum[i] < target) i += 1;
     const a = f.path[i - 1];
@@ -1135,7 +1145,7 @@ function ballAtFlight(s: MatchState, f: Flight): void {
     const u = clamp((target - f.cum[i - 1]) / segLen, 0, 1);
     b.x = lerp(a.x, c.x, u);
     b.z = lerp(a.z, c.z, u);
-    const sp = total / f.T;
+    const sp = (total / f.T) * shape * Math.pow(Math.max(0, 1 - k), shape - 1);
     b.vx = ((c.x - a.x) / segLen) * sp;
     b.vz = ((c.z - a.z) / segLen) * sp;
   } else {
