@@ -29,7 +29,7 @@
     ],
     "android": {
       "package": "app.pf5d68fe2b4c949a5aebd93bcd3b395c4",
-      "versionCode": 4,
+      "versionCode": 5,
       "adaptiveIcon": {
         "foregroundImage": "./assets/icon.png"
       }
